@@ -161,6 +161,10 @@ final class AppModel {
     // MARK: Observing
 
     private func observeSessions() async {
+        if !isDemo {
+            // Bots' boidctl calls must use this app's data folder (the beta has its own).
+            await manager?.setBaseEnvironment(["BOID_HOME": paths.root.path])
+        }
         await engine?.start()
         await refresh()
         guard let manager else { return }

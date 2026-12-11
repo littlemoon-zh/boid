@@ -63,7 +63,9 @@ The app follows the system language (English or Simplified Chinese). You can ove
 
 ## CI and releases
 
-- `ci.yml`: every push builds and tests on Linux (BoidCore, boidctl) and macOS (core + packaged app). Compiler errors show up as annotations on the check.
-- `release.yml`: every merge to `main` publishes `v0.1.<n>` to GitHub Releases with a `.dmg`, an update `.zip` and `appcast.xml`.
-- Update signing: updates are signed with an EdDSA key. The private key is the Actions secret `SPARKLE_ED_PRIVATE_KEY`; the public key is in `App/Info.plist`. Without the secret, releases still ship the `.dmg` but no appcast.
+- How a change ships: tests pass → a **beta** of the pull request is published → you try it → merge → release.
+- `ci.yml`: every push builds and tests on Linux (BoidCore, boidctl) and macOS (core + packaged app), including end-to-end tests against `fakeagent` (a stand-in for claude / codex / agy) and a smoke test that launches the packaged app in demo mode (`boid --demo`). Compiler errors show up as annotations on the check.
+- Beta builds: every pull request publishes a prerelease `pr-<number>` with `boid-Beta.dmg` (link: `releases/download/pr-<number>/boid-Beta.dmg`, always the PR's newest build). **boid Beta** installs next to boid, keeps its own data (`~/Library/Application Support/boid-beta`) and does not auto-update. The prerelease is removed when the PR is merged or closed (`beta-cleanup.yml`).
+- `release.yml`: every merge to `main` runs the tests and the demo smoke test, then publishes `v0.1.<n>` to GitHub Releases with a `.dmg`, an update `.zip` and `appcast.xml`, and checks that the live appcast lists the new build.
+- Update signing: updates are signed with an EdDSA key. The private key is the Actions secret `SPARKLE_ED_PRIVATE_KEY`; the public key is in `App/Info.plist`. A release fails without it.
 - The app is ad-hoc signed only, not notarized.

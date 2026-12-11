@@ -2,12 +2,17 @@
 # Builds boid.app (universal), ad-hoc signs it, and makes the .dmg (download)
 # and .zip (Sparkle update) archives in dist/.
 #   usage: scripts/package-app.sh <version> <build-number>
+# BOID_CHANNEL=beta builds "boid Beta.app" instead: its own bundle id and data
+# folder (so it installs next to the release app without touching its data),
+# no auto-update, and dist/boid-Beta.dmg.
 set -euo pipefail
 version="${1:?version}"
 build="${2:?build number}"
+channel="${BOID_CHANNEL:-release}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dist="$root/dist"
-app="$dist/boid.app"
+if [ "$channel" = beta ]; then name="boid Beta"; else name="boid"; fi
+app="$dist/$name.app"
 
 cd "$root/App"
 archs=(--arch arm64 --arch x86_64)
@@ -33,6 +38,16 @@ for lproj in "$root/App/Resources/"*.lproj; do
   plutil -lint "$app/Contents/Resources/$(basename "$lproj")/Localizable.strings"
 done
 sed -e "s/__VERSION__/$version/" -e "s/__BUILD__/$build/" "$root/App/Info.plist" > "$app/Contents/Info.plist"
+if [ "$channel" = beta ]; then
+  plist="$app/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.littlemoon-zh.boid.beta" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName boid Beta" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName boid Beta" "$plist"
+  /usr/libexec/PlistBuddy -c "Add :BoidDataFolder string boid-beta" "$plist"
+  for key in SUFeedURL SUEnableAutomaticChecks SUAutomaticallyUpdate SUScheduledCheckInterval; do
+    /usr/libexec/PlistBuddy -c "Delete :$key" "$plist"
+  done
+fi
 plutil -lint "$app/Contents/Info.plist"
 
 # Ad-hoc signature (no Apple Developer ID). Sparkle verifies updates with EdDSA.
@@ -43,8 +58,14 @@ lipo -info "$app/Contents/MacOS/boid"
 # Download: a .dmg with an Applications shortcut.
 staging="$dist/dmg"
 mkdir -p "$staging"
-ditto "$app" "$staging/boid.app"
+ditto "$app" "$staging/$name.app"
 ln -s /Applications "$staging/Applications"
+if [ "$channel" = beta ]; then
+  hdiutil create -volname "boid Beta $version" -srcfolder "$staging" -ov -format UDZO "$dist/boid-Beta.dmg"
+  rm -rf "$staging"
+  ls -la "$dist"
+  exit 0
+fi
 hdiutil create -volname "boid $version" -srcfolder "$staging" -ov -format UDZO "$dist/boid-$version.dmg"
 rm -rf "$staging"
 
