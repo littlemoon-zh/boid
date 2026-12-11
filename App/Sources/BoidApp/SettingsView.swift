@@ -1,4 +1,5 @@
 #if os(macOS)
+import BoidCore
 import SwiftUI
 
 /// boid > Settings… (⌘,). For now: language and updates.
