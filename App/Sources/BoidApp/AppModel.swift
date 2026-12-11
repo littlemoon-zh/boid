@@ -3,114 +3,241 @@ import BoidCore
 import Foundation
 import Observation
 
-/// UI state. Reads everything from `BoidStore` and refreshes when the
-/// session manager reports a change.
+/// What the main area shows.
+enum Selection: Hashable {
+    case project(String)
+    case session(String)
+}
+
+/// One line of a session's transcript: a message sent to it, or something it did.
+struct TranscriptItem: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case prompt(from: String)
+        case event(AgentEvent)
+    }
+
+    var id: String
+    var date: Date
+    var kind: Kind
+    var text: String
+}
+
+/// UI state. Reads everything from `BoidStore` and refreshes when the session
+/// manager or the bot engine report a change.
 @MainActor
 @Observable
 final class AppModel {
-    var board: Board = Board()
+    var projects: [Project] = []
+    var sessions: [Session] = []
+    var bots: [Bot] = []
     var accounts: [Account] = []
-    var selectedSessionID: String?
-    var selectedEvents: [StoredEvent] = []
+    var selection: Selection?
+    var transcript: [TranscriptItem] = []
+    var showBots = false
+    /// Set to show the New Session sheet for a project.
+    var newSessionProject: Project?
+    var showNewBot = false
+    var selectedBotID: String?
+    var botChat: [MailMessage] = []
+    var busyBots: Set<String> = []
     var errorMessage: String?
 
     let paths: BoidPaths
     private let store: BoidStore?
     private let manager: SessionManager?
-    @ObservationIgnored private var observer: Task<Void, Never>?
+    private let engine: BotEngine?
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
     init() {
         let paths = BoidPaths.default()
         self.paths = paths
         do {
             let store = try paths.openStore()
+            let manager = SessionManager(store: store)
             self.store = store
-            self.manager = SessionManager(store: store)
+            self.manager = manager
+            self.engine = BotEngine(store: store, manager: manager, paths: paths, boidctl: Self.boidctlPath())
         } catch {
             self.store = nil
             self.manager = nil
+            self.engine = nil
             self.errorMessage = String(localized: "Could not open the database: \(String(describing: error))")
         }
-        observer = Task { [weak self] in await self?.observe() }
+        tasks.append(Task { [weak self] in await self?.observeSessions() })
+        tasks.append(Task { [weak self] in await self?.observeBots() })
+        tasks.append(Task { [weak self] in await self?.pollQueue() })
+    }
+
+    /// boidctl ships inside boid.app; under `swift run` it is found on PATH.
+    static func boidctlPath() -> String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/boidctl").path
+        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : "boidctl"
+    }
+
+    // MARK: Derived
+
+    func sessions(in projectID: String) -> [Session] {
+        sessions.filter { $0.projectID == projectID }
+    }
+
+    var looseSessions: [Session] {
+        let known = Set(projects.map(\.id))
+        return sessions.filter { $0.projectID == nil || !known.contains($0.projectID!) }
+    }
+
+    func project(_ id: String?) -> Project? {
+        guard let id else { return nil }
+        return projects.first { $0.id == id }
+    }
+
+    func bot(_ id: String?) -> Bot? {
+        guard let id else { return nil }
+        return bots.first { $0.id == id }
     }
 
     var selectedSession: Session? {
-        guard let id = selectedSessionID else { return nil }
-        for group in board.groups {
-            if let session = group.sessions.first(where: { $0.id == id }) { return session }
-        }
-        return nil
+        guard case .session(let id) = selection else { return nil }
+        return sessions.first { $0.id == id }
     }
 
-    private func observe() async {
+    var selectedProject: Project? {
+        switch selection {
+        case .project(let id): return project(id)
+        case .session: return project(selectedSession?.projectID)
+        case nil: return nil
+        }
+    }
+
+    var selectedBot: Bot? { bot(selectedBotID) ?? bots.first }
+
+    // MARK: Observing
+
+    private func observeSessions() async {
+        await engine?.start()
         await refresh()
         guard let manager else { return }
         for await sessionID in manager.changes {
             await refresh()
-            if sessionID == selectedSessionID { await loadEvents() }
+            if case .session(sessionID) = selection { await loadTranscript() }
+        }
+    }
+
+    private func observeBots() async {
+        guard let engine else { return }
+        for await botID in engine.changes {
+            if botID == selectedBot?.id { await loadBotChat() }
+            await refreshBusy()
+        }
+    }
+
+    /// Starts sessions that bots (or boidctl) queued.
+    private func pollQueue() async {
+        while !Task.isCancelled {
+            if let manager, await manager.startQueued() > 0 { await refresh() }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }
 
     func refresh() async {
         guard let store else { return }
         do {
-            board = try await store.board()
+            projects = try await store.projects()
+            sessions = try await store.sessions()
+            bots = try await store.bots()
             accounts = try await store.accounts()
         } catch {
             errorMessage = "\(error)"
         }
     }
 
-    func select(_ sessionID: String?) {
-        selectedSessionID = sessionID
-        selectedEvents = []
-        Task { await loadEvents() }
+    private func refreshBusy() async {
+        guard let engine else { return }
+        var busy: Set<String> = []
+        for bot in bots {
+            if await engine.isBusy(bot.id) { busy.insert(bot.id) }
+        }
+        busyBots = busy
     }
 
-    func loadEvents() async {
-        guard let store, let id = selectedSessionID else { return }
-        selectedEvents = (try? await store.events(sessionID: id)) ?? []
+    func select(_ selection: Selection?) {
+        self.selection = selection
+        transcript = []
+        Task { await loadTranscript() }
     }
 
-    /// Opens a new session under a new or existing goal. Until the Bot exists (M2),
-    /// this is how sessions are started from the left pane.
-    func launch(agent: AgentKind, prompt: String, goalTitle: String, model: String?, workdir: String?) async {
-        guard let store, let manager else { return }
-        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPrompt.isEmpty else { return }
-        do {
-            let title = goalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            let goalID: String
-            if let existing = board.groups.compactMap(\.goal).first(where: { $0.title == title }) {
-                goalID = existing.id
-            } else {
-                goalID = try await store.createGoal(title: title.isEmpty ? Self.shortTitle(trimmedPrompt) : title).id
+    func loadTranscript() async {
+        guard let store, case .session(let id) = selection else { return }
+        let messages = (try? await store.inbox(id, unreadOnly: false)) ?? []
+        let events = (try? await store.events(sessionID: id)) ?? []
+        var items = messages.map {
+            TranscriptItem(id: "m\($0.id)", date: $0.createdAt, kind: .prompt(from: $0.sender), text: $0.body)
+        }
+        items += events.compactMap { stored in
+            let text = stored.event.displayText
+            switch stored.event {
+            case .other, .started, .sessionIdentified: return nil
+            default: return TranscriptItem(id: "e\(stored.id)", date: stored.createdAt, kind: .event(stored.event), text: text)
             }
-            let sessionID = UUID().uuidString
-            let folder = workdir.flatMap { $0.isEmpty ? nil : $0 } ?? paths.workdir(forSession: sessionID).path
-            let session = try await store.createSession(goalID: goalID, title: Self.shortTitle(trimmedPrompt),
-                                                        agent: agent, workdir: folder,
-                                                        model: (model?.isEmpty ?? true) ? nil : model)
-            try await manager.start(sessionID: session.id, prompt: trimmedPrompt)
+        }
+        transcript = items.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+    }
+
+    // MARK: Projects
+
+    func addProject(at url: URL) async {
+        guard let store else { return }
+        do {
+            let project = try await store.addProject(path: url.path)
+            await refresh()
+            select(.project(project.id))
+        } catch {
+            errorMessage = "\(error)"
+        }
+    }
+
+    func update(_ project: Project) async {
+        guard let store else { return }
+        do {
+            try await store.updateProject(project)
             await refresh()
         } catch {
             errorMessage = "\(error)"
         }
     }
 
+    func removeProject(_ id: String) async {
+        try? await store?.removeProject(id)
+        if selection == .project(id) { selection = nil }
+        await refresh()
+    }
+
+    // MARK: Sessions
+
+    func open(_ draft: NewSession) async {
+        guard let manager else { return }
+        do {
+            let session = try await manager.open(draft, worktreesDir: paths.worktreesDir)
+            await refresh()
+            select(.session(session.id))
+        } catch {
+            errorMessage = "\(error)"
+        }
+    }
+
     func send(_ message: String) async {
-        guard let manager, let id = selectedSessionID else { return }
+        guard let manager, let id = selectedSession?.id else { return }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         do {
             try await manager.send(sessionID: id, message: text)
+            await loadTranscript()
         } catch {
             errorMessage = "\(error)"
         }
     }
 
     func stop() async {
-        guard let manager, let id = selectedSessionID else { return }
+        guard let manager, let id = selectedSession?.id else { return }
         do {
             try await manager.stop(sessionID: id)
         } catch {
@@ -118,15 +245,76 @@ final class AppModel {
         }
     }
 
-    func archive(goalID: String) async {
+    /// Takes effect from the session's next message.
+    func setModel(_ model: String?, effort: Effort?, for session: Session) async {
         guard let store else { return }
-        try? await store.setGoalStatus(goalID, .archived)
-        await refresh()
+        do {
+            try await store.setModel(session.id, model: model, effort: effort)
+            await refresh()
+        } catch {
+            errorMessage = "\(error)"
+        }
     }
 
-    static func shortTitle(_ text: String) -> String {
-        let line = text.split(separator: "\n").first.map(String.init) ?? text
-        return line.count <= 40 ? line : String(line.prefix(39)) + "…"
+    /// Saves a session's agent, model and effort as its project's defaults.
+    func makeDefault(from session: Session) async {
+        guard var project = project(session.projectID) else { return }
+        project.defaultAgent = session.agent
+        project.defaultModel = session.model
+        project.defaultEffort = session.effort
+        await update(project)
+    }
+
+    // MARK: Bots
+
+    func createBot(_ bot: Bot) async {
+        guard let engine else { return }
+        do {
+            let saved = try await engine.createBot(bot)
+            await refresh()
+            selectedBotID = saved.id
+            await loadBotChat()
+        } catch {
+            errorMessage = "\(error)"
+        }
+    }
+
+    func update(_ bot: Bot) async {
+        guard let store else { return }
+        do {
+            try await store.updateBot(bot)
+            await refresh()
+        } catch {
+            errorMessage = "\(error)"
+        }
+    }
+
+    func removeBot(_ id: String) async {
+        try? await store?.removeBot(id)
+        if selectedBotID == id { selectedBotID = nil }
+        await refresh()
+        await loadBotChat()
+    }
+
+    func selectBot(_ id: String) {
+        selectedBotID = id
+        Task { await loadBotChat() }
+    }
+
+    func loadBotChat() async {
+        guard let store, let bot = selectedBot else { botChat = []; return }
+        botChat = (try? await store.conversation(botID: bot.id)) ?? []
+    }
+
+    func sendToBot(_ text: String) async {
+        guard let engine, let bot = selectedBot else { return }
+        do {
+            try await engine.send(botID: bot.id, text: text)
+            await loadBotChat()
+            await refreshBusy()
+        } catch {
+            errorMessage = "\(error)"
+        }
     }
 }
 #endif

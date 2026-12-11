@@ -25,10 +25,16 @@ public struct AntigravityAdapter: AgentAdapter {
         let (executable, leading) = Executable.resolve(binary)
         var args = leading + ["--output-format", "stream-json"]
         if let model = request.model { args += ["--model", model] }
+        if let effort = request.effort { args += ["--effort", effort.clamped(to: .antigravity).rawValue] }
         if let resume = request.resumeID { args += ["--conversation", resume] }
-        if skipPermissions { args += ["--dangerously-skip-permissions"] }
+        switch request.permission {
+        case .readOnly?: args += ["--mode", "plan"]
+        case .edit?: args += ["--mode", "accept-edits"]
+        case .full?: args += ["--dangerously-skip-permissions"]
+        case nil: if skipPermissions { args += ["--dangerously-skip-permissions"] }
+        }
         args += ["-p", request.prompt]
-        var env: [String: String] = [:]
+        var env = request.environment
         if isolateAccountsWithHome, let account = request.account { env["HOME"] = account.configDir }
         return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
     }

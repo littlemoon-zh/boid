@@ -9,9 +9,19 @@ public struct LaunchRequest: Sendable, Equatable {
     public var resumeID: String?
     /// The account to run under. Its config dir is injected through the environment.
     public var account: Account?
+    /// Thinking effort. Each adapter maps it to its CLI's flag.
+    public var effort: Effort?
+    /// When set, overrides the adapter's own default permission setting.
+    public var permission: PermissionLevel?
+    /// Extra environment for this run (e.g. BOID_HOME for a bot calling boidctl).
+    public var environment: [String: String]
 
     public init(prompt: String, workdir: String, model: String? = nil,
-                resumeID: String? = nil, account: Account? = nil) {
+                resumeID: String? = nil, account: Account? = nil, effort: Effort? = nil,
+                permission: PermissionLevel? = nil, environment: [String: String] = [:]) {
+        self.effort = effort
+        self.permission = permission
+        self.environment = environment
         self.prompt = prompt
         self.workdir = workdir
         self.model = model

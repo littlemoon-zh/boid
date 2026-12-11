@@ -31,6 +31,7 @@ struct BoidApp: App {
         Settings {
             SettingsView()
                 .environment(updater)
+                .environment(model)
         }
     }
 }

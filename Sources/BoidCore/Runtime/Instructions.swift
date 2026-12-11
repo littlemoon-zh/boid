@@ -67,6 +67,21 @@ public struct BoidPaths: Sendable {
     public var memoryDir: URL { root.appendingPathComponent("memory", isDirectory: true) }
     public var runsDir: URL { root.appendingPathComponent("runs", isDirectory: true) }
     public var accountsDir: URL { root.appendingPathComponent("accounts", isDirectory: true) }
+    /// Each bot's own working folder (its instructions file lives there).
+    public var botsDir: URL { root.appendingPathComponent("bots", isDirectory: true) }
+    /// Git worktrees for sessions that asked for their own.
+    public var worktreesDir: URL { root.appendingPathComponent("worktrees", isDirectory: true) }
+
+    /// Memory layout, shared by every agent:
+    ///   memory/global/user.md            facts about you, read by everyone
+    ///   memory/bots/<bot id>/MEMORY.md   one bot's own notes
+    ///   memory/projects/<name>/PROJECT.md facts about one project
+    public var globalMemory: URL { memoryDir.appendingPathComponent("global/user.md") }
+    public func botMemory(_ botID: String) -> URL { memoryDir.appendingPathComponent("bots/\(botID)/MEMORY.md") }
+    public func projectMemory(_ project: Project) -> URL {
+        memoryDir.appendingPathComponent("projects/\(project.name)/PROJECT.md")
+    }
+    public func botWorkdir(_ botID: String) -> URL { botsDir.appendingPathComponent(botID, isDirectory: true) }
 
     /// Default working directory for a session that has no project folder.
     public func workdir(forSession id: String) -> URL {
@@ -74,7 +89,7 @@ public struct BoidPaths: Sendable {
     }
 
     public func createDirectories() throws {
-        for dir in [root, memoryDir, runsDir, accountsDir] {
+        for dir in [root, memoryDir, runsDir, accountsDir, botsDir, worktreesDir] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }

@@ -1,9 +1,11 @@
 #if os(macOS)
+import BoidCore
 import SwiftUI
 
 /// boid > Settings… (⌘,). For now: language and updates.
 struct SettingsView: View {
     @Environment(Updater.self) private var updater
+    @Environment(AppModel.self) private var model
     @AppStorage("boid.language") private var language = AppLanguage.system.rawValue
 
     var body: some View {
@@ -20,6 +22,33 @@ struct SettingsView: View {
                 Text("Takes effect after you restart boid.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            Section {
+                if model.bots.isEmpty {
+                    Text("No bots yet. Create one from the Bots panel in the main window.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(model.bots) { bot in
+                    Picker(selection: Binding(
+                        get: { bot.proactivity },
+                        set: { value in
+                            var updated = bot
+                            updated.proactivity = value
+                            Task { await model.update(updated) }
+                        }
+                    )) {
+                        ForEach(Proactivity.allCases) { Text($0.label).tag($0) }
+                    } label: {
+                        Text(verbatim: bot.name)
+                    }
+                    .contextMenu {
+                        Button("Delete Bot", role: .destructive) { Task { await model.removeBot(bot.id) } }
+                    }
+                }
+            } header: {
+                Text("Bots")
+            } footer: {
+                Text("Report: tells you, never starts work. Suggest: asks before starting. Act: opens sessions within your rules. At every level, spending money, deleting and pushing to main need your OK.")
             }
             Section("Updates") {
                 LabeledContent {
