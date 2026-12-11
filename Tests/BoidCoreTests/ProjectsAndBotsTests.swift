@@ -127,6 +127,25 @@ final class ProjectsTests: XCTestCase {
         let again = await manager.startQueued()
         XCTAssertEqual(again, 0, "a queued prompt runs once")
     }
+
+    func testAnEmptyPromptOpensASessionThatWaitsForTheFirstMessage() async throws {
+        let store = try BoidStore.inMemory()
+        let adapter = ReplayAdapter(fixture: "claude-success.jsonl")
+        let manager = SessionManager(store: store, adapters: [.claudeCode: adapter])
+        let project = try await store.addProject(path: try temporaryDirectory())
+        let blank = try await manager.open(NewSession.defaults(for: project))
+        XCTAssertEqual(blank.status, .pending)
+        XCTAssertEqual(blank.title, "New session")
+        XCTAssertEqual(adapter.requests.count, 0, "nothing runs until the person writes")
+        let messages = try await store.inbox(blank.id, unreadOnly: false)
+        XCTAssertTrue(messages.isEmpty)
+        let started = await manager.startQueued()
+        XCTAssertEqual(started, 0)
+
+        try await manager.send(sessionID: blank.id, message: "hello")
+        await manager.wait(for: blank.id)
+        XCTAssertEqual(adapter.requests.map(\.prompt), ["hello"])
+    }
 }
 
 final class BotEngineTests: XCTestCase {

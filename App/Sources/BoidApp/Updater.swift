@@ -1,10 +1,12 @@
 #if os(macOS)
+import BoidCore
 import Foundation
 import Observation
 import Sparkle
 
 /// Wraps Sparkle. Updates are only enabled when running as a packaged boid.app
-/// (which carries SUFeedURL in its Info.plist); `swift run` skips them.
+/// (which carries SUFeedURL in its Info.plist), and never in demo mode;
+/// `swift run` and boid Beta skip them.
 @MainActor
 @Observable
 final class Updater {
@@ -22,6 +24,9 @@ final class Updater {
 
     init() {
         guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
+        // Demo mode never updates itself: an automatic update would swap the
+        // app being tested (e.g. in CI) for the latest release when it quits.
+        guard !DemoMode.isRequested() else { return }
         let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
                                                       userDriverDelegate: nil)
         self.controller = controller
