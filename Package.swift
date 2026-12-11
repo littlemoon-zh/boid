@@ -28,7 +28,7 @@ let package = Package(
         ),
         .executableTarget(name: "boidctl", dependencies: ["BoidCore"]),
         // Stands in for claude / codex / agy in tests and demo mode.
-        .executableTarget(name: "fakeagent", swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "fakeagent"),
         .testTarget(
             name: "BoidCoreTests",
             dependencies: ["BoidCore", "fakeagent", "boidctl"],

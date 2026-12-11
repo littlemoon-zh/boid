@@ -38,7 +38,7 @@ enum Scenario: String, CaseIterable {
 let env = ProcessInfo.processInfo.environment
 let args = Array(CommandLine.arguments.dropFirst())
 
-func value(after flag: String) -> String? {
+@MainActor func value(after flag: String) -> String? {
     guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
     return args[i + 1]
 }
@@ -116,22 +116,22 @@ if let logPath = env["FAKEAGENT_LOG"], !logPath.isEmpty {
 
 let lineDelay = scenario == .slow ? 0.5 : (env["FAKEAGENT_DELAY"].flatMap(Double.init) ?? 0.02)
 
-func emit(_ object: [String: Any]) {
+@MainActor func emit(_ object: [String: Any]) {
     let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
     FileHandle.standardOutput.write(data + Data("\n".utf8))
     if lineDelay > 0 { Thread.sleep(forTimeInterval: lineDelay) }
 }
 
-func emitText(_ text: String) {
+@MainActor func emitText(_ text: String) {
     FileHandle.standardOutput.write(Data((text + "\n").utf8))
 }
 
-func fail(_ message: String, code: Int32) -> Never {
+@MainActor func fail(_ message: String, code: Int32) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(code)
 }
 
-func runHook() -> String {
+@MainActor func runHook() -> String {
     guard let command = env["FAKEAGENT_RUN"], !command.isEmpty else { return "(FAKEAGENT_RUN not set)" }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -150,7 +150,7 @@ let resetEpoch = Int(Date().timeIntervalSince1970) + 3600
 
 // MARK: Claude Code (`claude -p … --output-format stream-json --verbose`)
 
-func claude() {
+@MainActor func claude() {
     func assistant(_ block: [String: Any]) {
         emit(["type": "assistant", "session_id": sessionID,
               "message": ["id": "msg_" + UUID().uuidString.prefix(8), "type": "message", "role": "assistant",
@@ -188,7 +188,7 @@ func claude() {
 
 // MARK: Codex (`codex exec --json …`)
 
-func codex() {
+@MainActor func codex() {
     emit(["type": "thread.started", "thread_id": sessionID])
     emit(["type": "turn.started"])
     switch scenario {
@@ -217,7 +217,7 @@ func codex() {
 
 // MARK: Antigravity (`agy --output-format stream-json … -p`)
 
-func agy() {
+@MainActor func agy() {
     let nested = scenario == .nested
     // Flat: {"type":"step_update","conversation_id":…,…}. Nested: {"event":"step_update","step_update":{…}}.
     func event(_ name: String, _ payload: [String: Any]) {
