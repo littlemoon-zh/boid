@@ -31,7 +31,7 @@ public final class ProcessRunner: @unchecked Sendable {
 
         process.executableURL = URL(fileURLWithPath: spec.executable)
         process.arguments = spec.arguments
-        var environment = ProcessInfo.processInfo.environment
+        var environment = ShellEnvironment.current
         for (key, value) in spec.environment { environment[key] = value }
         process.environment = environment
         process.currentDirectoryURL = URL(fileURLWithPath: spec.workdir, isDirectory: true)
