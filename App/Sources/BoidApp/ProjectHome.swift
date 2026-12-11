@@ -150,7 +150,7 @@ struct ProjectHome: View {
                     }
                 }
             }
-            .padding(.horizontal, 48)
+            .padding(.horizontal, 40)
             .padding(.top, 52)
             .padding(.bottom, 40)
             .frame(maxWidth: 780)
@@ -209,20 +209,23 @@ private struct ProjectSessionRow: View {
                 Text(verbatim: session.title)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
                 if let bot = model.bot(session.botID) {
                     BotAvatar(name: bot.name, size: 14)
                         .help(Text("Started by \(bot.name)"))
                 }
                 AgentGlyph(agent: session.agent, size: 14)
-                AgentDetail(choice: AgentChoice(session))
+                if session.model != nil || session.effort != nil {
+                    AgentDetail(choice: AgentChoice(session))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(1)
+                }
+                Text(verbatim: session.updatedAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)
-                Text(verbatim: session.updatedAt.formatted(.relative(presentation: .named)))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.text3)
-                    .lineLimit(1)
-                    .frame(minWidth: 70, alignment: .trailing)
+                    .fixedSize()
             }
             .font(.system(size: 13))
             .padding(.horizontal, 8)

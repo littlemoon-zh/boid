@@ -97,6 +97,10 @@ final class AppModel {
             selectedBotID = seeded.bot.id
             showBots = true
             await refresh()
+            // BOID_DEMO_OPEN=session opens the first session instead of the project page.
+            if ProcessInfo.processInfo.environment["BOID_DEMO_OPEN"] == "session", let first = sessions.first {
+                select(.session(first.id))
+            }
             await loadBotChat()
         } catch {
             errorMessage = "Demo mode: \(error)"

@@ -255,6 +255,8 @@ struct ChipLabel<Content: View>: View {
     var body: some View {
         HStack(spacing: 6) { content() }
             .font(.system(size: 12))
+            .lineLimit(1)
+            .fixedSize()
             .padding(.leading, 5)
             .padding(.trailing, 8)
             .padding(.vertical, 4)

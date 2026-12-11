@@ -32,16 +32,36 @@ echo "--- bot chat"; q "SELECT sender, kind, substr(body,1,120) FROM messages WH
 [ "${answers:-0}" -ge 1 ] || fail "the demo bot never answered"
 [ "${finished:-0}" -ge 4 ] || fail "demo sessions did not finish (got ${finished:-0} of 4)"
 # What the UI shows: the bot answered, so it must not still say "Thinking…".
-echo "--- ui state"; cat "$home/ui-state.json" 2>/dev/null || echo "(none)"
+echo "--- ui state"; cat "$home/ui-state.json" 2>/dev/null || echo "(none)"; echo
 grep -q '"thinkingBots":\[\]' "$home/ui-state.json" 2>/dev/null \
   || fail "the bot answered but the UI still shows it as Thinking: $(cat "$home/ui-state.json" 2>/dev/null)"
-# A small copy of the screenshot, printed into the log so it can be viewed
+# A small copy of a screenshot, printed into the log so it can be viewed
 # without downloading the artifact (decode between the markers with base64 -d).
-if [ -f "$out/demo.png" ]; then
-  sips -Z 1400 -s format jpeg -s formatOptions 70 "$out/demo.png" --out "$out/demo-small.jpg" >/dev/null 2>&1 \
-    && { echo "BEGIN-SCREENSHOT-BASE64"; base64 -i "$out/demo-small.jpg" | fold -w 4000; echo "END-SCREENSHOT-BASE64"; }
-fi
+print_shot() {  # file, marker suffix
+  [ -f "$1" ] || return 0
+  sips -Z 1400 -s format jpeg -s formatOptions 70 "$1" --out "${1%.png}-small.jpg" >/dev/null 2>&1 \
+    && { echo "BEGIN-SCREENSHOT$2-BASE64"; base64 -i "${1%.png}-small.jpg" | fold -w 4000; echo "END-SCREENSHOT$2-BASE64"; }
+}
+print_shot "$out/demo.png" ""
 running=$(q "SELECT COUNT(*) FROM sessions WHERE kind != 'bot' AND status = 'running';")
 [ "${running:-0}" -eq 1 ] || fail "expected exactly the hanging demo session to still run, got ${running:-0}"
+kill "$pid" 2>/dev/null
+
+# A second look in the dark theme, on a session page. It only has to stay up.
+home="$(mktemp -d)/demo"
+db="$home/boid.sqlite"
+BOID_DEMO_HOME="$home" BOID_APPEARANCE=dark BOID_DEMO_OPEN=session \
+  "$app/Contents/MacOS/boid" --demo >"$out/app-dark.log" 2>&1 &
+pid=$!
+for _ in $(seq 40); do
+  sleep 1
+  kill -0 "$pid" 2>/dev/null || fail "boid quit (crashed?) in the dark theme"
+  first=$(q "SELECT COUNT(*) FROM sessions WHERE title = 'Fix the login bug' AND status = 'done';")
+  [ "${first:-0}" -ge 1 ] && break
+done
+sleep 3
+screencapture -x "$out/demo-dark.png" || echo "::warning::screencapture failed"
+kill -0 "$pid" 2>/dev/null || fail "boid quit (crashed?) in the dark theme"
+print_shot "$out/demo-dark.png" "-DARK"
 kill "$pid" 2>/dev/null
 echo "demo smoke test passed"

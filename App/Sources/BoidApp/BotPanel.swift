@@ -121,6 +121,7 @@ private struct BotHeader: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .font(.system(size: 13, weight: .semibold))
+            .tint(Color.primary)
             .help("Switch bots")
             Text(bot.proactivity.label)
                 .font(.system(size: 11))
@@ -148,6 +149,7 @@ private struct BotHeader: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .tint(Theme.text3)
             .help("More")
             CloseButton()
         }
