@@ -26,6 +26,17 @@ struct BoidApp: App {
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.isEnabled)
             }
+            // There is no New Session dialog: ⌘N goes to the project's message box.
+            CommandGroup(replacing: .newItem) {
+                Button("New Session") { model.newSession() }
+                    .keyboardShortcut("n")
+                Button("Add Project…") { model.chooseProjectFolder() }
+                    .keyboardShortcut("o")
+            }
+            CommandGroup(after: .sidebar) {
+                Button("Bots") { model.toggleBots() }
+                    .keyboardShortcut("b")
+            }
         }
 
         Settings {

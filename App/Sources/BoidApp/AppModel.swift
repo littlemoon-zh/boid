@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import BoidCore
 import Foundation
 import Observation
@@ -22,6 +23,13 @@ struct TranscriptItem: Identifiable, Equatable {
     var text: String
 }
 
+/// Asks for the bot sheet: a new bot (optionally pre-filled) or an existing one to edit.
+struct BotSheetRequest: Identifiable {
+    let id = UUID()
+    var existing: Bot?
+    var preset: Bot?
+}
+
 /// UI state. Reads everything from `BoidStore` and refreshes when the session
 /// manager or the bot engine report a change.
 @MainActor
@@ -34,9 +42,15 @@ final class AppModel {
     var selection: Selection?
     var transcript: [TranscriptItem] = []
     var showBots = false
-    /// Set to show the New Session sheet for a project.
-    var newSessionProject: Project?
-    var showNewBot = false
+    var botSheet: BotSheetRequest?
+    /// The project whose settings sheet is open.
+    var settingsProject: Project?
+    /// Asks before deleting this bot.
+    var confirmDeleteBot: Bot?
+    /// Bumped to put the cursor in the project page's message box (⌘N).
+    var composerFocusTick = 0
+    /// Git folders found in the usual places, offered on the welcome screen.
+    var suggestedFolders: [URL] = []
     var selectedBotID: String?
     var botChat: [MailMessage] = []
     var busyBots: Set<String> = []
@@ -178,6 +192,10 @@ final class AppModel {
         } catch {
             errorMessage = "\(error)"
         }
+        // Open on a project rather than an empty window once there is one.
+        if selection == nil, let first = projects.first {
+            select(.project(first.id))
+        }
     }
 
     private func refreshBusy() async {
@@ -244,8 +262,35 @@ final class AppModel {
 
     func removeProject(_ id: String) async {
         try? await store?.removeProject(id)
-        if selection == .project(id) { selection = nil }
+        if selection == .project(id) || selectedSession?.projectID == id { selection = nil }
         await refresh()
+    }
+
+    func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = String(localized: "Add Project")
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await addProject(at: url) }
+        }
+    }
+
+    func findSuggestedFolders() async {
+        let found = await Task.detached { FolderSuggestions.find() }.value
+        let known = Set(projects.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
+        suggestedFolders = found.filter { !known.contains($0.standardizedFileURL.path) }
+    }
+
+    /// ⌘N: the project's page (the current one by default), cursor in its message box.
+    func newSession(in project: Project? = nil) {
+        guard let project = project ?? selectedProject ?? projects.first else {
+            chooseProjectFolder()
+            return
+        }
+        if selection != .project(project.id) { select(.project(project.id)) }
+        composerFocusTick += 1
     }
 
     // MARK: Sessions
@@ -262,10 +307,15 @@ final class AppModel {
     }
 
     func send(_ message: String) async {
-        guard let manager, let id = selectedSession?.id else { return }
+        guard let manager, let session = selectedSession else { return }
+        let id = session.id
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         do {
+            // A session opened empty takes its title from the first message.
+            if session.externalID == nil, !transcript.contains(where: { if case .prompt = $0.kind { return true } else { return false } }) {
+                try await store?.renameSession(id, title: NewSession.title(from: text))
+            }
             try await manager.send(sessionID: id, message: text)
             await loadTranscript()
         } catch {
@@ -273,8 +323,8 @@ final class AppModel {
         }
     }
 
-    func stop() async {
-        guard let manager, let id = selectedSession?.id else { return }
+    func stop(_ sessionID: String? = nil) async {
+        guard let manager, let id = sessionID ?? selectedSession?.id else { return }
         do {
             try await manager.stop(sessionID: id)
         } catch {
@@ -302,7 +352,34 @@ final class AppModel {
         await update(project)
     }
 
+    /// Model names already used with an agent, newest first, for the picker.
+    func usedModels(for agent: AgentKind) -> [String] {
+        var seen: [String] = []
+        let names = sessions.reversed().filter { $0.agent == agent }.compactMap(\.model)
+            + projects.filter { $0.defaultAgent == agent }.compactMap(\.defaultModel)
+            + bots.filter { $0.agent == agent }.compactMap(\.model)
+        for name in names where !name.isEmpty && !seen.contains(name) { seen.append(name) }
+        return seen
+    }
+
     // MARK: Bots
+
+    func toggleBots() {
+        showBots.toggle()
+        if showBots { Task { await loadBotChat() } }
+    }
+
+    /// Opens the bot panel on this bot.
+    func openBot(_ id: String) {
+        selectedBotID = id
+        showBots = true
+        Task { await loadBotChat() }
+    }
+
+    func editBot(_ bot: Bot) async {
+        await update(bot)
+        await loadBotChat()
+    }
 
     func createBot(_ bot: Bot) async {
         guard let engine else { return }
