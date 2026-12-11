@@ -209,7 +209,11 @@ public actor SessionManager {
     public func stop(sessionID: String) async throws {
         guard let runner = runners[sessionID] else { return }
         finalized.insert(sessionID)
-        try await store.setStatus(sessionID, .cancelled, summary: "Stopped")
+        // A run that already gave its result keeps that status; only the
+        // lingering process goes.
+        if let session = try await store.session(id: sessionID), !session.status.isFinished {
+            try await store.setStatus(sessionID, .cancelled, summary: "Stopped")
+        }
         notifyChanged(sessionID)
         runner.terminate()
     }

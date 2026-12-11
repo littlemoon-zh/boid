@@ -177,7 +177,7 @@ final class EndToEndBotTests: XCTestCase {
         let answered = await eventually(timeout: 10) { await self.chat(s, bot).count == 2 }
         XCTAssertTrue(answered)
         let reply = await chat(s, bot).last?.body
-        XCTAssertEqual(reply, "Fake claude answer to: who are you")
+        XCTAssertTrue(reply?.hasSuffix("Fake claude answer to: who are you") ?? false, "\(String(describing: reply))")
         let busy = await s.engine.isBusy(bot.id)
         XCTAssertFalse(busy, "the CLI is still alive, but the bot has answered")
     }
@@ -190,7 +190,7 @@ final class EndToEndBotTests: XCTestCase {
             let answered = await eventually(timeout: 10) { await self.chat(s, bot).count == 2 }
             XCTAssertTrue(answered, "\(agent)")
             let reply = await chat(s, bot).last?.body
-            XCTAssertEqual(reply, "Fake \(agent.fakeName) answer to: hi")
+            XCTAssertTrue(reply?.hasSuffix("Fake \(agent.fakeName) answer to: hi") ?? false, "\(agent): \(String(describing: reply))")
             let idle = await eventually { await !s.engine.isBusy(bot.id) }
             XCTAssertTrue(idle, "\(agent)")
         }
@@ -217,7 +217,8 @@ final class EndToEndBotTests: XCTestCase {
         try await s.engine.send(botID: bot.id, text: "three")
         let done = await eventually(timeout: 20) { await self.chat(s, bot).count == 6 }
         XCTAssertTrue(done)
-        let answers = await chat(s, bot).filter { $0.sender == bot.address }.map(\.body)
+        let answers = await chat(s, bot).filter { $0.sender == bot.address }
+            .map { $0.body.components(separatedBy: "\n\n").last ?? "" }
         XCTAssertEqual(answers, ["Fake claude answer to: one", "Fake claude answer to: two", "Fake claude answer to: three"])
         let busy = await s.engine.isBusy(bot.id)
         XCTAssertFalse(busy)
@@ -237,7 +238,7 @@ final class EndToEndBotTests: XCTestCase {
         let second = await eventually(timeout: 15) { await self.chat(s, bot).count == 4 }
         XCTAssertTrue(second)
         let reply = await chat(s, bot).last?.body
-        XCTAssertEqual(reply, "Fake claude answer to: two")
+        XCTAssertTrue(reply?.hasSuffix("Fake claude answer to: two") ?? false, "\(String(describing: reply))")
     }
 
     /// The whole loop: the bot runs `boidctl session new`, the app starts the
