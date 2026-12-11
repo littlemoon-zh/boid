@@ -1,0 +1,118 @@
+import Foundation
+
+/// Drives the Antigravity CLI headless:
+/// `agy --output-format stream-json [--model m] [--conversation id] -p <prompt>`.
+///
+/// Notes from the docs and issue tracker (to re-check on a real install):
+/// - `-p` consumes the next argument as the prompt, so it goes last.
+/// - stdin must be closed, or `agy -p` can hang / print nothing when not on a TTY.
+///   `ProcessRunner` always connects stdin to /dev/null.
+/// - Multi-account isolation is undocumented; overriding HOME per account is the
+///   current guess, so `isolateAccountsWithHome` is opt-in.
+public struct AntigravityAdapter: AgentAdapter {
+    public let kind = AgentKind.antigravity
+    public var binary: String
+    public var skipPermissions: Bool
+    public var isolateAccountsWithHome: Bool
+
+    public init(binary: String = "agy", skipPermissions: Bool = false, isolateAccountsWithHome: Bool = false) {
+        self.binary = binary
+        self.skipPermissions = skipPermissions
+        self.isolateAccountsWithHome = isolateAccountsWithHome
+    }
+
+    public func command(for request: LaunchRequest) -> CommandSpec {
+        let (executable, leading) = Executable.resolve(binary)
+        var args = leading + ["--output-format", "stream-json"]
+        if let model = request.model { args += ["--model", model] }
+        if let resume = request.resumeID { args += ["--conversation", resume] }
+        if skipPermissions { args += ["--dangerously-skip-permissions"] }
+        args += ["-p", request.prompt]
+        var env: [String: String] = [:]
+        if isolateAccountsWithHome, let account = request.account { env["HOME"] = account.configDir }
+        return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
+    }
+
+    public func makeParser() -> any AgentEventParser { AntigravityParser() }
+}
+
+public final class AntigravityParser: AgentEventParser {
+    private var conversationID: String?
+    /// Text deltas per step, flushed as one `.text` when the step is DONE.
+    private var pendingText: [Int: String] = [:]
+    private var announcedTools: Set<Int> = []
+
+    public init() {}
+
+    public func parse(line: String) -> [AgentEvent] {
+        guard let json = JSONLine.object(line) else { return [] }
+        let type = (json["type"] as? String) ?? (json["event"] as? String) ?? ""
+        var events: [AgentEvent] = []
+
+        if let id = json["conversation_id"] as? String, conversationID == nil {
+            conversationID = id
+            if type != "result" { events.append(.sessionIdentified(id)) }
+        }
+
+        switch type {
+        case "init":
+            events.insert(.started(externalID: conversationID, model: json["model"] as? String), at: 0)
+
+        case "step_update":
+            let step = JSONLine.int(json["step_index"]) ?? -1
+            let stepType = (json["step_type"] as? String ?? "").lowercased()
+            let state = (json["state"] as? String ?? "").uppercased()
+            switch stepType {
+            case "agent_response":
+                if let delta = json["text_delta"] as? String {
+                    pendingText[step, default: ""] += delta
+                }
+                if state == "DONE", let text = pendingText.removeValue(forKey: step), !text.isEmpty {
+                    events.append(.text(text))
+                }
+            case "tool":
+                if !announcedTools.contains(step) {
+                    announcedTools.insert(step)
+                    let name = json["tool_name"] as? String ?? "tool"
+                    events.append(.toolUse(name: name, detail: JSONLine.summarize(json["tool_info"])))
+                }
+            default:
+                break
+            }
+
+        case "result":
+            events.append(contentsOf: flush())
+            let status = (json["status"] as? String ?? "").uppercased()
+            let response = json["response"] as? String ?? ""
+            let errorText = (json["error"] as? String)
+                ?? ((json["error"] as? [String: Any])?["message"] as? String)
+            let usageJSON = json["usage"] as? [String: Any]
+            let usage = usageJSON.map {
+                TokenUsage(inputTokens: JSONLine.int($0["input_tokens"] ?? $0["inputTokens"]),
+                           outputTokens: JSONLine.int($0["output_tokens"] ?? $0["outputTokens"]))
+            }
+            if status == "SUCCESS" {
+                events.append(.completed(result: response, isError: false, usage: usage))
+            } else {
+                let message = errorText ?? (response.isEmpty ? "status \(status)" : response)
+                if RateLimitDetector.isRateLimit(message) {
+                    events.append(.rateLimited(message: message, resetsAt: RateLimitDetector.resetDate(in: message)))
+                } else {
+                    events.append(.completed(result: message, isError: true, usage: usage))
+                }
+            }
+
+        default:
+            events.append(.other(type: type.isEmpty ? "unknown" : type))
+        }
+        return events
+    }
+
+    public func finish() -> [AgentEvent] { flush() }
+
+    private func flush() -> [AgentEvent] {
+        let texts = pendingText.sorted { $0.key < $1.key }.map(\.value).filter { !$0.isEmpty }
+        pendingText.removeAll()
+        return texts.map { .text($0) }
+    }
+}

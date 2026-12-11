@@ -1,0 +1,311 @@
+import Foundation
+
+public enum StoreError: Error, Equatable, CustomStringConvertible {
+    case notFound(String)
+    case invalidTransition(from: SessionStatus, to: SessionStatus)
+
+    public var description: String {
+        switch self {
+        case .notFound(let id): return "not found: \(id)"
+        case .invalidTransition(let from, let to): return "invalid status change \(from.rawValue) → \(to.rawValue)"
+        }
+    }
+}
+
+/// A stored event of one session.
+public struct StoredEvent: Sendable, Identifiable, Equatable {
+    public var id: Int64
+    public var sessionID: String
+    public var event: AgentEvent
+    public var createdAt: Date
+}
+
+/// All runtime state, behind one actor so SQLite is only touched serially.
+public actor BoidStore {
+    private let db: Database
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    public init(path: String) throws {
+        let db = try Database(path: path)
+        try Schema.migrate(db)
+        self.db = db
+    }
+
+    /// A throwaway store for tests and previews.
+    public static func inMemory() throws -> BoidStore {
+        try BoidStore(path: ":memory:")
+    }
+
+    // MARK: Goals
+
+    @discardableResult
+    public func createGoal(title: String) throws -> Goal {
+        let goal = Goal(title: title)
+        try db.run(
+            "INSERT INTO goals (id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            [.text(goal.id), .text(goal.title), .text(goal.status.rawValue), .date(goal.createdAt), .date(goal.updatedAt)]
+        )
+        return goal
+    }
+
+    public func goal(id: String) throws -> Goal? {
+        try db.query("SELECT * FROM goals WHERE id = ?", [.text(id)]).first.map(Self.goal(from:))
+    }
+
+    public func goals(includeArchived: Bool = false) throws -> [Goal] {
+        let sql = includeArchived
+            ? "SELECT * FROM goals ORDER BY created_at DESC"
+            : "SELECT * FROM goals WHERE status = 'active' ORDER BY created_at DESC"
+        return try db.query(sql).map(Self.goal(from:))
+    }
+
+    public func setGoalStatus(_ id: String, _ status: GoalStatus) throws {
+        try db.run("UPDATE goals SET status = ?, updated_at = ? WHERE id = ?",
+                   [.text(status.rawValue), .date(Date()), .text(id)])
+        if db.changes == 0 { throw StoreError.notFound(id) }
+    }
+
+    // MARK: Sessions
+
+    @discardableResult
+    public func createSession(goalID: String?, title: String, agent: AgentKind, workdir: String,
+                              model: String? = nil, accountID: String? = nil,
+                              specPath: String? = nil) throws -> Session {
+        let session = Session(goalID: goalID, title: title, agent: agent, model: model,
+                              accountID: accountID, workdir: workdir, specPath: specPath)
+        try db.run(
+            """
+            INSERT INTO sessions (id, goal_id, title, agent, model, account_id, status, summary, workdir,
+                                  external_id, spec_path, result_path, attempts, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text(session.id), .optional(session.goalID), .text(session.title), .text(session.agent.rawValue),
+             .optional(session.model), .optional(session.accountID), .text(session.status.rawValue),
+             .text(session.summary), .text(session.workdir), .optional(session.externalID),
+             .optional(session.specPath), .optional(session.resultPath), .integer(Int64(session.attempts)),
+             .date(session.createdAt), .date(session.updatedAt)]
+        )
+        return session
+    }
+
+    public func session(id: String) throws -> Session? {
+        try db.query("SELECT * FROM sessions WHERE id = ?", [.text(id)]).first.map(Self.session(from:))
+    }
+
+    public func sessions(goalID: String? = nil) throws -> [Session] {
+        if let goalID {
+            return try db.query("SELECT * FROM sessions WHERE goal_id = ? ORDER BY created_at",
+                                [.text(goalID)]).map(Self.session(from:))
+        }
+        return try db.query("SELECT * FROM sessions ORDER BY created_at").map(Self.session(from:))
+    }
+
+    /// Changes a session's status, enforcing the state machine.
+    @discardableResult
+    public func setStatus(_ id: String, _ status: SessionStatus, summary: String? = nil) throws -> Session {
+        guard let current = try session(id: id) else { throw StoreError.notFound(id) }
+        guard current.status.canTransition(to: status) else {
+            throw StoreError.invalidTransition(from: current.status, to: status)
+        }
+        var updated = current
+        updated.status = status
+        if let summary { updated.summary = summary }
+        updated.updatedAt = Date()
+        try db.run("UPDATE sessions SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
+                   [.text(updated.status.rawValue), .text(updated.summary), .date(updated.updatedAt), .text(id)])
+        return updated
+    }
+
+    public func setSummary(_ id: String, _ summary: String) throws {
+        try db.run("UPDATE sessions SET summary = ?, updated_at = ? WHERE id = ?",
+                   [.text(summary), .date(Date()), .text(id)])
+    }
+
+    public func setExternalID(_ id: String, _ externalID: String) throws {
+        try db.run("UPDATE sessions SET external_id = ?, updated_at = ? WHERE id = ?",
+                   [.text(externalID), .date(Date()), .text(id)])
+    }
+
+    public func setAccount(_ id: String, accountID: String?) throws {
+        try db.run("UPDATE sessions SET account_id = ?, updated_at = ? WHERE id = ?",
+                   [.optional(accountID), .date(Date()), .text(id)])
+    }
+
+    public func incrementAttempts(_ id: String) throws {
+        try db.run("UPDATE sessions SET attempts = attempts + 1, updated_at = ? WHERE id = ?",
+                   [.date(Date()), .text(id)])
+    }
+
+    public func renameSession(_ id: String, title: String) throws {
+        try db.run("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                   [.text(title), .date(Date()), .text(id)])
+    }
+
+    // MARK: Events
+
+    @discardableResult
+    public func appendEvent(sessionID: String, _ event: AgentEvent) throws -> Int64 {
+        let payload = String(decoding: try encoder.encode(event), as: UTF8.self)
+        try db.run("INSERT INTO session_events (session_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+                   [.text(sessionID), .text(event.kind), .text(payload), .date(Date())])
+        return db.lastInsertRowID
+    }
+
+    public func events(sessionID: String, after lastID: Int64 = 0) throws -> [StoredEvent] {
+        try db.query("SELECT * FROM session_events WHERE session_id = ? AND id > ? ORDER BY id",
+                     [.text(sessionID), .integer(lastID)]).compactMap { row in
+            guard let payload = row.string("payload"),
+                  let event = try? decoder.decode(AgentEvent.self, from: Data(payload.utf8)) else { return nil }
+            return StoredEvent(id: Int64(row.int("id") ?? 0), sessionID: sessionID,
+                               event: event, createdAt: row.date("created_at") ?? Date())
+        }
+    }
+
+    // MARK: Mailbox
+
+    @discardableResult
+    public func send(from sender: String, to recipient: String, kind: MessageKind, body: String,
+                     sessionID: String? = nil) throws -> MailMessage {
+        let now = Date()
+        try db.run(
+            "INSERT INTO messages (sender, recipient, kind, body, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [.text(sender), .text(recipient), .text(kind.rawValue), .text(body), .optional(sessionID), .date(now)]
+        )
+        return MailMessage(id: db.lastInsertRowID, sender: sender, recipient: recipient, kind: kind,
+                           body: body, sessionID: sessionID, createdAt: now, readAt: nil)
+    }
+
+    public func inbox(_ recipient: String, unreadOnly: Bool = true) throws -> [MailMessage] {
+        let sql = unreadOnly
+            ? "SELECT * FROM messages WHERE recipient = ? AND read_at IS NULL ORDER BY id"
+            : "SELECT * FROM messages WHERE recipient = ? ORDER BY id"
+        return try db.query(sql, [.text(recipient)]).map(Self.message(from:))
+    }
+
+    public func markRead(_ ids: [Int64]) throws {
+        guard !ids.isEmpty else { return }
+        let now = Date()
+        try db.transaction {
+            for id in ids {
+                try db.run("UPDATE messages SET read_at = ? WHERE id = ? AND read_at IS NULL",
+                           [.date(now), .integer(id)])
+            }
+        }
+    }
+
+    // MARK: Accounts
+
+    @discardableResult
+    public func addAccount(agent: AgentKind, name: String, configDir: String, priority: Int = 0) throws -> Account {
+        let account = Account(agent: agent, name: name, configDir: configDir, priority: priority)
+        try db.run(
+            """
+            INSERT INTO accounts (id, agent, name, config_dir, state, cooldown_until, priority, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text(account.id), .text(account.agent.rawValue), .text(account.name), .text(account.configDir),
+             .text(account.state.rawValue), .optionalDate(account.cooldownUntil),
+             .integer(Int64(account.priority)), .date(account.createdAt)]
+        )
+        return account
+    }
+
+    public func account(id: String) throws -> Account? {
+        try db.query("SELECT * FROM accounts WHERE id = ?", [.text(id)]).first.map(Self.account(from:))
+    }
+
+    public func accounts(agent: AgentKind? = nil) throws -> [Account] {
+        if let agent {
+            return try db.query("SELECT * FROM accounts WHERE agent = ? ORDER BY priority DESC, created_at",
+                                [.text(agent.rawValue)]).map(Self.account(from:))
+        }
+        return try db.query("SELECT * FROM accounts ORDER BY agent, priority DESC, created_at").map(Self.account(from:))
+    }
+
+    public func setAccountState(_ id: String, _ state: AccountState, cooldownUntil: Date? = nil) throws {
+        try db.run("UPDATE accounts SET state = ?, cooldown_until = ? WHERE id = ?",
+                   [.text(state.rawValue), .optionalDate(cooldownUntil), .text(id)])
+        if db.changes == 0 { throw StoreError.notFound(id) }
+    }
+
+    /// Picks an account for a new session: not paused, not cooling (or cooled down
+    /// by `now`), highest priority first, then fewest active sessions.
+    public func pickAccount(for agent: AgentKind, now: Date = Date()) throws -> Account? {
+        let candidates = try accounts(agent: agent).filter { account in
+            switch account.state {
+            case .available: return true
+            case .paused: return false
+            case .cooling: return (account.cooldownUntil ?? .distantFuture) <= now
+            }
+        }
+        guard !candidates.isEmpty else { return nil }
+        let active = try db.query(
+            "SELECT account_id, COUNT(*) AS n FROM sessions WHERE status IN ('running', 'waiting_human') AND account_id IS NOT NULL GROUP BY account_id"
+        )
+        var load: [String: Int] = [:]
+        for row in active {
+            if let id = row.string("account_id") { load[id] = row.int("n") ?? 0 }
+        }
+        return candidates.min { a, b in
+            if a.priority != b.priority { return a.priority > b.priority }
+            return (load[a.id] ?? 0) < (load[b.id] ?? 0)
+        }
+    }
+
+    // MARK: Board
+
+    public func board(includeArchived: Bool = false) throws -> Board {
+        Board.arrange(goals: try goals(includeArchived: includeArchived), sessions: try sessions())
+    }
+
+    // MARK: Row mapping
+
+    private static func goal(from row: Row) -> Goal {
+        Goal(id: row.string("id") ?? "",
+             title: row.string("title") ?? "",
+             status: GoalStatus(rawValue: row.string("status") ?? "") ?? .active,
+             createdAt: row.date("created_at") ?? Date(),
+             updatedAt: row.date("updated_at") ?? Date())
+    }
+
+    private static func session(from row: Row) -> Session {
+        Session(id: row.string("id") ?? "",
+                goalID: row.string("goal_id"),
+                title: row.string("title") ?? "",
+                agent: AgentKind(rawValue: row.string("agent") ?? "") ?? .claudeCode,
+                model: row.string("model"),
+                accountID: row.string("account_id"),
+                status: SessionStatus(rawValue: row.string("status") ?? "") ?? .pending,
+                summary: row.string("summary") ?? "",
+                workdir: row.string("workdir") ?? "",
+                externalID: row.string("external_id"),
+                specPath: row.string("spec_path"),
+                resultPath: row.string("result_path"),
+                attempts: row.int("attempts") ?? 0,
+                createdAt: row.date("created_at") ?? Date(),
+                updatedAt: row.date("updated_at") ?? Date())
+    }
+
+    private static func message(from row: Row) -> MailMessage {
+        MailMessage(id: Int64(row.int("id") ?? 0),
+                    sender: row.string("sender") ?? "",
+                    recipient: row.string("recipient") ?? "",
+                    kind: MessageKind(rawValue: row.string("kind") ?? "") ?? .chat,
+                    body: row.string("body") ?? "",
+                    sessionID: row.string("session_id"),
+                    createdAt: row.date("created_at") ?? Date(),
+                    readAt: row.date("read_at"))
+    }
+
+    private static func account(from row: Row) -> Account {
+        Account(id: row.string("id") ?? "",
+                agent: AgentKind(rawValue: row.string("agent") ?? "") ?? .claudeCode,
+                name: row.string("name") ?? "",
+                configDir: row.string("config_dir") ?? "",
+                state: AccountState(rawValue: row.string("state") ?? "") ?? .available,
+                cooldownUntil: row.date("cooldown_until"),
+                priority: row.int("priority") ?? 0,
+                createdAt: row.date("created_at") ?? Date())
+    }
+}

@@ -1,0 +1,8 @@
+{"type":"init","cwd":"/tmp/work","tools":["run_command","write_file"],"permission_mode":"auto","model":"gemini-3-pro"}
+{"type":"step_update","conversation_id":"conv-42","step_index":0,"state":"DONE","step_type":"user_input"}
+{"type":"step_update","conversation_id":"conv-42","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"command":"ls"}}
+{"type":"step_update","conversation_id":"conv-42","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.4}
+{"type":"step_update","conversation_id":"conv-42","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"All "}
+{"type":"step_update","conversation_id":"conv-42","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"done."}
+{"type":"step_update","conversation_id":"conv-42","step_index":2,"state":"DONE","step_type":"agent_response"}
+{"type":"result","conversation_id":"conv-42","status":"SUCCESS","response":"All done.","duration_seconds":3.2,"num_turns":1,"usage":{"input_tokens":900,"output_tokens":12}}

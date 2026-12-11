@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"0199a213-0000-0000-0000-000000000000"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5"}
+{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again later."}}
