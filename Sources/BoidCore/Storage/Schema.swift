@@ -67,6 +67,42 @@ public enum Schema {
         );
         CREATE INDEX messages_inbox ON messages(recipient, read_at);
         """,
+        // v2: projects own sessions; sessions carry effort, permission and who started them; bots.
+        """
+        CREATE TABLE projects (
+            id                  TEXT PRIMARY KEY,
+            name                TEXT NOT NULL,
+            path                TEXT NOT NULL UNIQUE,
+            default_agent       TEXT NOT NULL DEFAULT 'claude',
+            default_model       TEXT,
+            default_effort      TEXT,
+            default_permission  TEXT NOT NULL DEFAULT 'edit',
+            default_isolation   TEXT NOT NULL DEFAULT 'folder',
+            created_at          REAL NOT NULL
+        );
+
+        CREATE TABLE bots (
+            id           TEXT PRIMARY KEY,
+            name         TEXT NOT NULL,
+            agent        TEXT NOT NULL DEFAULT 'claude',
+            model        TEXT,
+            proactivity  TEXT NOT NULL DEFAULT 'suggest',
+            always_on    INTEGER NOT NULL DEFAULT 1,
+            project_ids  TEXT NOT NULL DEFAULT '',
+            soul         TEXT NOT NULL DEFAULT '',
+            session_id   TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+            created_at   REAL NOT NULL
+        );
+
+        ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+        ALTER TABLE sessions ADD COLUMN effort TEXT;
+        ALTER TABLE sessions ADD COLUMN permission TEXT NOT NULL DEFAULT 'edit';
+        ALTER TABLE sessions ADD COLUMN started_by TEXT NOT NULL DEFAULT 'you';
+        ALTER TABLE sessions ADD COLUMN branch TEXT;
+        ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';
+        ALTER TABLE sessions ADD COLUMN pending_prompt TEXT;
+        CREATE INDEX sessions_by_project ON sessions(project_id);
+        """,
     ]
 
     public static var currentVersion: Int { migrations.count }

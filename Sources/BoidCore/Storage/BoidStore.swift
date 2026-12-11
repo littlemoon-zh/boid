@@ -71,20 +71,29 @@ public actor BoidStore {
     @discardableResult
     public func createSession(goalID: String?, title: String, agent: AgentKind, workdir: String,
                               model: String? = nil, accountID: String? = nil,
-                              specPath: String? = nil) throws -> Session {
+                              specPath: String? = nil, projectID: String? = nil, effort: Effort? = nil,
+                              permission: PermissionLevel = .edit, startedBy: String = Address.you,
+                              branch: String? = nil, kind: SessionKind = .work,
+                              pendingPrompt: String? = nil) throws -> Session {
         let session = Session(goalID: goalID, title: title, agent: agent, model: model,
-                              accountID: accountID, workdir: workdir, specPath: specPath)
+                              accountID: accountID, workdir: workdir, specPath: specPath,
+                              projectID: projectID, effort: effort, permission: permission,
+                              startedBy: startedBy, branch: branch, kind: kind, pendingPrompt: pendingPrompt)
         try db.run(
             """
             INSERT INTO sessions (id, goal_id, title, agent, model, account_id, status, summary, workdir,
-                                  external_id, spec_path, result_path, attempts, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  external_id, spec_path, result_path, attempts, created_at, updated_at,
+                                  project_id, effort, permission, started_by, branch, kind, pending_prompt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [.text(session.id), .optional(session.goalID), .text(session.title), .text(session.agent.rawValue),
              .optional(session.model), .optional(session.accountID), .text(session.status.rawValue),
              .text(session.summary), .text(session.workdir), .optional(session.externalID),
              .optional(session.specPath), .optional(session.resultPath), .integer(Int64(session.attempts)),
-             .date(session.createdAt), .date(session.updatedAt)]
+             .date(session.createdAt), .date(session.updatedAt),
+             .optional(session.projectID), .optional(session.effort?.rawValue), .text(session.permission.rawValue),
+             .text(session.startedBy), .optional(session.branch), .text(session.kind.rawValue),
+             .optional(session.pendingPrompt)]
         )
         return session
     }
@@ -93,12 +102,157 @@ public actor BoidStore {
         try db.query("SELECT * FROM sessions WHERE id = ?", [.text(id)]).first.map(Self.session(from:))
     }
 
+    /// Work sessions (bot chats are left out), optionally of one goal.
     public func sessions(goalID: String? = nil) throws -> [Session] {
         if let goalID {
-            return try db.query("SELECT * FROM sessions WHERE goal_id = ? ORDER BY created_at",
+            return try db.query("SELECT * FROM sessions WHERE goal_id = ? AND kind = 'work' ORDER BY created_at",
                                 [.text(goalID)]).map(Self.session(from:))
         }
-        return try db.query("SELECT * FROM sessions ORDER BY created_at").map(Self.session(from:))
+        return try db.query("SELECT * FROM sessions WHERE kind = 'work' ORDER BY created_at").map(Self.session(from:))
+    }
+
+    /// Work sessions of one project, oldest first.
+    public func sessions(projectID: String) throws -> [Session] {
+        try db.query("SELECT * FROM sessions WHERE project_id = ? AND kind = 'work' ORDER BY created_at",
+                     [.text(projectID)]).map(Self.session(from:))
+    }
+
+    /// Sessions queued by `boidctl session new` that the app has not started yet.
+    public func queuedSessions() throws -> [Session] {
+        try db.query("SELECT * FROM sessions WHERE status = 'pending' AND pending_prompt IS NOT NULL ORDER BY created_at")
+            .map(Self.session(from:))
+    }
+
+    public func clearPendingPrompt(_ id: String) throws {
+        try db.run("UPDATE sessions SET pending_prompt = NULL WHERE id = ?", [.text(id)])
+    }
+
+    /// Changes model and effort; takes effect from the session's next run.
+    public func setModel(_ id: String, model: String?, effort: Effort?) throws {
+        try db.run("UPDATE sessions SET model = ?, effort = ?, updated_at = ? WHERE id = ?",
+                   [.optional(model), .optional(effort?.rawValue), .date(Date()), .text(id)])
+        if db.changes == 0 { throw StoreError.notFound(id) }
+    }
+
+    public func setWorkdir(_ id: String, workdir: String, branch: String?) throws {
+        try db.run("UPDATE sessions SET workdir = ?, branch = ?, updated_at = ? WHERE id = ?",
+                   [.text(workdir), .optional(branch), .date(Date()), .text(id)])
+    }
+
+    // MARK: Projects
+
+    /// Adds a project folder, or returns the existing one for that path.
+    @discardableResult
+    public func addProject(path: String, name: String? = nil, defaultAgent: AgentKind = .claudeCode,
+                           defaultModel: String? = nil, defaultEffort: Effort? = nil,
+                           defaultPermission: PermissionLevel = .edit,
+                           defaultIsolation: Isolation = .folder) throws -> Project {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        if let existing = try project(path: normalized) { return existing }
+        let project = Project(name: name ?? URL(fileURLWithPath: normalized).lastPathComponent, path: normalized,
+                              defaultAgent: defaultAgent, defaultModel: defaultModel, defaultEffort: defaultEffort,
+                              defaultPermission: defaultPermission, defaultIsolation: defaultIsolation)
+        try db.run(
+            """
+            INSERT INTO projects (id, name, path, default_agent, default_model, default_effort,
+                                  default_permission, default_isolation, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text(project.id), .text(project.name), .text(project.path), .text(project.defaultAgent.rawValue),
+             .optional(project.defaultModel), .optional(project.defaultEffort?.rawValue),
+             .text(project.defaultPermission.rawValue), .text(project.defaultIsolation.rawValue),
+             .date(project.createdAt)]
+        )
+        return project
+    }
+
+    public func project(id: String) throws -> Project? {
+        try db.query("SELECT * FROM projects WHERE id = ?", [.text(id)]).first.map(Self.project(from:))
+    }
+
+    public func project(path: String) throws -> Project? {
+        try db.query("SELECT * FROM projects WHERE path = ?", [.text(path)]).first.map(Self.project(from:))
+    }
+
+    /// Finds a project by id, name or path.
+    public func project(named key: String) throws -> Project? {
+        if let byID = try project(id: key) { return byID }
+        if let byName = try db.query("SELECT * FROM projects WHERE name = ? ORDER BY created_at", [.text(key)]).first {
+            return Self.project(from: byName)
+        }
+        return try project(path: URL(fileURLWithPath: key).standardizedFileURL.path)
+    }
+
+    public func projects() throws -> [Project] {
+        try db.query("SELECT * FROM projects ORDER BY name COLLATE NOCASE").map(Self.project(from:))
+    }
+
+    public func updateProject(_ project: Project) throws {
+        try db.run(
+            """
+            UPDATE projects SET name = ?, default_agent = ?, default_model = ?, default_effort = ?,
+                                default_permission = ?, default_isolation = ? WHERE id = ?
+            """,
+            [.text(project.name), .text(project.defaultAgent.rawValue), .optional(project.defaultModel),
+             .optional(project.defaultEffort?.rawValue), .text(project.defaultPermission.rawValue),
+             .text(project.defaultIsolation.rawValue), .text(project.id)]
+        )
+        if db.changes == 0 { throw StoreError.notFound(project.id) }
+    }
+
+    /// Forgets a project. Its sessions stay, without a project.
+    public func removeProject(_ id: String) throws {
+        try db.run("DELETE FROM projects WHERE id = ?", [.text(id)])
+    }
+
+    // MARK: Bots
+
+    @discardableResult
+    public func addBot(_ bot: Bot) throws -> Bot {
+        try db.run(
+            """
+            INSERT INTO bots (id, name, agent, model, proactivity, always_on, project_ids, soul, session_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text(bot.id), .text(bot.name), .text(bot.agent.rawValue), .optional(bot.model),
+             .text(bot.proactivity.rawValue), .integer(bot.alwaysOn ? 1 : 0),
+             .text(bot.projectIDs.joined(separator: ",")), .text(bot.soul), .optional(bot.sessionID),
+             .date(bot.createdAt)]
+        )
+        return bot
+    }
+
+    public func bot(id: String) throws -> Bot? {
+        try db.query("SELECT * FROM bots WHERE id = ?", [.text(id)]).first.map(Self.bot(from:))
+    }
+
+    public func bots() throws -> [Bot] {
+        try db.query("SELECT * FROM bots ORDER BY created_at").map(Self.bot(from:))
+    }
+
+    public func updateBot(_ bot: Bot) throws {
+        try db.run(
+            """
+            UPDATE bots SET name = ?, agent = ?, model = ?, proactivity = ?, always_on = ?, project_ids = ?,
+                            soul = ?, session_id = ? WHERE id = ?
+            """,
+            [.text(bot.name), .text(bot.agent.rawValue), .optional(bot.model), .text(bot.proactivity.rawValue),
+             .integer(bot.alwaysOn ? 1 : 0), .text(bot.projectIDs.joined(separator: ",")), .text(bot.soul),
+             .optional(bot.sessionID), .text(bot.id)]
+        )
+        if db.changes == 0 { throw StoreError.notFound(bot.id) }
+    }
+
+    public func removeBot(_ id: String) throws {
+        try db.run("DELETE FROM bots WHERE id = ?", [.text(id)])
+    }
+
+    /// A bot's chat with you, oldest first.
+    public func conversation(botID: String) throws -> [MailMessage] {
+        let address = Address.botAddress(botID)
+        return try db.query("SELECT * FROM messages WHERE (sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?) ORDER BY id",
+                            [.text(Address.human), .text(address), .text(address), .text(Address.human)])
+            .map(Self.message(from:))
     }
 
     /// Changes a session's status, enforcing the state machine.
@@ -284,7 +438,39 @@ public actor BoidStore {
                 resultPath: row.string("result_path"),
                 attempts: row.int("attempts") ?? 0,
                 createdAt: row.date("created_at") ?? Date(),
-                updatedAt: row.date("updated_at") ?? Date())
+                updatedAt: row.date("updated_at") ?? Date(),
+                projectID: row.string("project_id"),
+                effort: row.string("effort").flatMap(Effort.init(rawValue:)),
+                permission: PermissionLevel(rawValue: row.string("permission") ?? "") ?? .edit,
+                startedBy: row.string("started_by") ?? Address.you,
+                branch: row.string("branch"),
+                kind: SessionKind(rawValue: row.string("kind") ?? "") ?? .work,
+                pendingPrompt: row.string("pending_prompt"))
+    }
+
+    private static func project(from row: Row) -> Project {
+        Project(id: row.string("id") ?? "",
+                name: row.string("name") ?? "",
+                path: row.string("path") ?? "",
+                defaultAgent: AgentKind(rawValue: row.string("default_agent") ?? "") ?? .claudeCode,
+                defaultModel: row.string("default_model"),
+                defaultEffort: row.string("default_effort").flatMap(Effort.init(rawValue:)),
+                defaultPermission: PermissionLevel(rawValue: row.string("default_permission") ?? "") ?? .edit,
+                defaultIsolation: Isolation(rawValue: row.string("default_isolation") ?? "") ?? .folder,
+                createdAt: row.date("created_at") ?? Date())
+    }
+
+    private static func bot(from row: Row) -> Bot {
+        Bot(id: row.string("id") ?? "",
+            name: row.string("name") ?? "",
+            agent: AgentKind(rawValue: row.string("agent") ?? "") ?? .claudeCode,
+            model: row.string("model"),
+            proactivity: Proactivity(rawValue: row.string("proactivity") ?? "") ?? .suggest,
+            alwaysOn: (row.int("always_on") ?? 1) != 0,
+            projectIDs: (row.string("project_ids") ?? "").split(separator: ",").map(String.init),
+            soul: row.string("soul") ?? "",
+            sessionID: row.string("session_id"),
+            createdAt: row.date("created_at") ?? Date())
     }
 
     private static func message(from row: Row) -> MailMessage {

@@ -19,19 +19,30 @@ public struct CodexAdapter: AgentAdapter {
         let (executable, leading) = Executable.resolve(binary)
         // Options go before the `resume` subcommand.
         var args = leading + ["exec", "--json", "--skip-git-repo-check"]
-        if let sandbox { args += ["--sandbox", sandbox] }
+        if let sandbox = request.permission.map(Self.sandbox(for:)) ?? sandbox { args += ["--sandbox", sandbox] }
         if let model = request.model { args += ["--model", model] }
+        if let effort = request.effort {
+            args += ["-c", "model_reasoning_effort=\"\(effort.clamped(to: .codex).rawValue)\""]
+        }
         if let resume = request.resumeID {
             args += ["resume", resume, request.prompt]
         } else {
             args += [request.prompt]
         }
-        var env: [String: String] = [:]
+        var env = request.environment
         if let account = request.account { env["CODEX_HOME"] = account.configDir }
         return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
     }
 
     public func makeParser() -> any AgentEventParser { CodexParser() }
+
+    static func sandbox(for level: PermissionLevel) -> String {
+        switch level {
+        case .readOnly: return "read-only"
+        case .edit: return "workspace-write"
+        case .full: return "danger-full-access"
+        }
+    }
 }
 
 public final class CodexParser: AgentEventParser {

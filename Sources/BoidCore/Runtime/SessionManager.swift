@@ -28,8 +28,10 @@ public actor SessionManager {
     private let onOutput: OutputHandler?
 
     /// Yields a session id whenever that session's row or events changed.
+    /// Single consumer (the app's UI); other observers call `subscribe()`.
     public nonisolated let changes: AsyncStream<String>
     private let changesContinuation: AsyncStream<String>.Continuation
+    private var subscribers: [UUID: AsyncStream<String>.Continuation] = [:]
 
     /// How long an account cools down after a rate limit when the CLI gives no reset time.
     public var defaultCooldown: TimeInterval = 60 * 60
@@ -47,8 +49,81 @@ public actor SessionManager {
         self.changesContinuation = continuation
     }
 
+    /// Variables every run gets, e.g. so a bot's `boidctl` finds the same data folder.
+    public var baseEnvironment: [String: String] = [:]
+
+    public func setBaseEnvironment(_ environment: [String: String]) {
+        baseEnvironment = environment
+    }
+
+    private func environment(for session: Session) -> [String: String] {
+        var env = baseEnvironment
+        env["BOID_SESSION_ID"] = session.id
+        if let botID = session.botID ?? (session.kind == .bot ? session.startedBy : nil) { env["BOID_BOT_ID"] = botID }
+        return env
+    }
+
     public func setAdapter(_ adapter: any AgentAdapter) {
         adapters[adapter.kind] = adapter
+    }
+
+    /// A separate stream of changed session ids, for observers besides the UI.
+    public func subscribe() -> AsyncStream<String> {
+        let (stream, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(256))
+        let id = UUID()
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.unsubscribe(id) }
+        }
+        return stream
+    }
+
+    private func unsubscribe(_ id: UUID) {
+        subscribers[id] = nil
+    }
+
+    /// Tells every observer that a session changed.
+    public func notifyChanged(_ sessionID: String) {
+        changesContinuation.yield(sessionID)
+        for continuation in subscribers.values { continuation.yield(sessionID) }
+    }
+
+    /// Creates a session from a draft (preparing a git worktree if asked) and starts it.
+    /// With `queue: true` it is only stored; the app starts it later (`startQueued()`).
+    @discardableResult
+    public func open(_ draft: NewSession, worktreesDir: URL? = nil, queue: Bool = false) async throws -> Session {
+        let id = UUID().uuidString
+        var workdir = draft.workdir ?? draft.project?.path ?? FileManager.default.currentDirectoryPath
+        var branch: String?
+        if draft.isolation == .worktree, let project = draft.project, let worktreesDir,
+           GitWorktree.isRepository(project.path) {
+            let name = GitWorktree.branchName(for: draft.title, id: id)
+            let dir = worktreesDir.appendingPathComponent(project.name, isDirectory: true)
+                .appendingPathComponent(name.replacingOccurrences(of: "/", with: "-"), isDirectory: true)
+            try GitWorktree.create(repo: project.path, branch: name, at: dir.path)
+            workdir = dir.path
+            branch = name
+        }
+        let session = try await store.createSession(
+            goalID: nil, title: draft.title, agent: draft.agent, workdir: workdir, model: draft.model,
+            projectID: draft.project?.id, effort: draft.effort, permission: draft.permission,
+            startedBy: draft.startedBy, branch: branch, pendingPrompt: queue ? draft.prompt : nil)
+        notifyChanged(session.id)
+        if !queue { try await start(sessionID: session.id, prompt: draft.prompt) }
+        return try await store.session(id: session.id) ?? session
+    }
+
+    /// Starts sessions that `boidctl session new` queued. Returns how many started.
+    @discardableResult
+    public func startQueued() async -> Int {
+        guard let queued = try? await store.queuedSessions() else { return 0 }
+        var started = 0
+        for session in queued where runners[session.id] == nil {
+            guard let prompt = session.pendingPrompt else { continue }
+            try? await store.clearPendingPrompt(session.id)
+            if (try? await start(sessionID: session.id, prompt: prompt)) != nil { started += 1 }
+        }
+        return started
     }
 
     /// Creates a session and starts its first run.
@@ -84,14 +159,15 @@ public actor SessionManager {
         }
 
         let request = LaunchRequest(prompt: prompt, workdir: session.workdir, model: session.model,
-                                    resumeID: session.externalID, account: account)
+                                    resumeID: session.externalID, account: account, effort: session.effort,
+                                    permission: session.permission, environment: environment(for: session))
         let spec = adapter.command(for: request)
         try FileManager.default.createDirectory(atPath: session.workdir, withIntermediateDirectories: true)
 
         try await store.incrementAttempts(sessionID)
         try await store.setStatus(sessionID, .running, summary: "Starting…")
         finalized.remove(sessionID)
-        changesContinuation.yield(sessionID)
+        notifyChanged(sessionID)
 
         let runner = ProcessRunner(spec: spec)
         let stream: AsyncStream<RunOutput>
@@ -99,7 +175,7 @@ public actor SessionManager {
             stream = try runner.start(parser: adapter.makeParser())
         } catch {
             try? await store.setStatus(sessionID, .failed, summary: "Could not launch \(spec.executable): \(error)")
-            changesContinuation.yield(sessionID)
+            notifyChanged(sessionID)
             throw error
         }
         runners[sessionID] = runner
@@ -122,7 +198,7 @@ public actor SessionManager {
         guard let runner = runners[sessionID] else { return }
         finalized.insert(sessionID)
         try await store.setStatus(sessionID, .cancelled, summary: "Stopped")
-        changesContinuation.yield(sessionID)
+        notifyChanged(sessionID)
         runner.terminate()
     }
 
@@ -159,7 +235,7 @@ public actor SessionManager {
                 }
             }
         }
-        changesContinuation.yield(sessionID)
+        notifyChanged(sessionID)
     }
 
     private func apply(_ event: AgentEvent, to sessionID: String) async {

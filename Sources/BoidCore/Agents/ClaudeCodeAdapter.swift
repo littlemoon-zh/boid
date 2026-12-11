@@ -18,14 +18,25 @@ public struct ClaudeCodeAdapter: AgentAdapter {
         let (executable, leading) = Executable.resolve(binary)
         var args = leading + ["-p", request.prompt, "--output-format", "stream-json", "--verbose"]
         if let model = request.model { args += ["--model", model] }
+        if let effort = request.effort { args += ["--effort", effort.clamped(to: .claudeCode).rawValue] }
         if let resume = request.resumeID { args += ["--resume", resume] }
-        if let permissionMode { args += ["--permission-mode", permissionMode] }
-        var env: [String: String] = [:]
+        if let mode = request.permission.map(Self.permissionMode(for:)) ?? permissionMode {
+            args += ["--permission-mode", mode]
+        }
+        var env = request.environment
         if let account = request.account { env["CLAUDE_CONFIG_DIR"] = account.configDir }
         return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
     }
 
     public func makeParser() -> any AgentEventParser { ClaudeCodeParser() }
+
+    static func permissionMode(for level: PermissionLevel) -> String {
+        switch level {
+        case .readOnly: return "plan"
+        case .edit: return "acceptEdits"
+        case .full: return "bypassPermissions"
+        }
+    }
 }
 
 public final class ClaudeCodeParser: AgentEventParser {
