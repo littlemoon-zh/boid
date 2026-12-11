@@ -1,0 +1,5 @@
+{"event":"init","conversation_id":"c-7","init":{"cwd":"/w","tools":["run_command"],"permission_mode":"auto","model":"gemini-3-pro"}}
+{"event":"step_update","step_update":{"conversation_id":"c-7","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"c-7","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}
+{"event":"step_update","step_update":{"conversation_id":"c-7","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"there."}}
+{"event":"result","result":{"conversation_id":"c-7","status":"SUCCESS","response":"Hello there.","duration_seconds":2.1,"num_turns":1,"usage":{"input_tokens":50,"output_tokens":3,"total_tokens":53}}}

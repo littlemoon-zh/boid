@@ -47,12 +47,26 @@ public final class AntigravityParser: AgentEventParser {
     /// Text deltas per step, flushed as one `.text` when the step is DONE.
     private var pendingText: [Int: String] = [:]
     private var announcedTools: Set<Int> = []
+    private var plainText: [String] = []
+    private var sawOutput = false
+    private var completed = false
 
     public init() {}
 
     public func parse(line: String) -> [AgentEvent] {
-        guard let json = JSONLine.object(line) else { return [] }
-        let type = (json["type"] as? String) ?? (json["event"] as? String) ?? ""
+        guard var json = JSONLine.object(line) else {
+            // Plain text (older agy, or a notice): keep it rather than dropping the answer.
+            let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { sawOutput = true; plainText.append(text) }
+            return []
+        }
+        let type = (json["event"] as? String) ?? (json["type"] as? String) ?? ""
+        // agy nests each payload under the event's own name:
+        // {"event":"result","conversation_id":"…","result":{"status":"SUCCESS",…}}
+        if let payload = json[type] as? [String: Any] {
+            for (key, value) in payload where json[key] == nil || key == type { json[key] = value }
+        }
+        sawOutput = true
         var events: [AgentEvent] = []
 
         if let id = json["conversation_id"] as? String, conversationID == nil {
@@ -87,6 +101,7 @@ public final class AntigravityParser: AgentEventParser {
             }
 
         case "result":
+            completed = true
             events.append(contentsOf: flush())
             let status = (json["status"] as? String ?? "").uppercased()
             let response = json["response"] as? String ?? ""
@@ -114,7 +129,21 @@ public final class AntigravityParser: AgentEventParser {
         return events
     }
 
-    public func finish() -> [AgentEvent] { flush() }
+    public func finish() -> [AgentEvent] {
+        var events = flush()
+        guard !completed else { return events }
+        if !plainText.isEmpty {
+            let text = plainText.joined(separator: "\n")
+            events.append(.text(text))
+            events.append(.completed(result: text, isError: false, usage: nil))
+        } else if !sawOutput {
+            // Known agy bug: print mode can exit 0 with nothing on stdout.
+            events.append(.completed(result: "Antigravity printed nothing. Run `agy update`, then try again; "
+                                     + "if it keeps happening, run the same prompt with `agy -p` in Terminal to see the error.",
+                                     isError: true, usage: nil))
+        }
+        return events
+    }
 
     private func flush() -> [AgentEvent] {
         let texts = pendingText.sorted { $0.key < $1.key }.map(\.value).filter { !$0.isEmpty }
