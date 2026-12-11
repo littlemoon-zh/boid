@@ -10,6 +10,7 @@ let package = Package(
     products: [
         .library(name: "BoidCore", targets: ["BoidCore"]),
         .executable(name: "boidctl", targets: ["boidctl"]),
+        .executable(name: "fakeagent", targets: ["fakeagent"]),
     ],
     targets: [
         // On Linux we link the system libsqlite3 through this module map.
@@ -26,9 +27,11 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "boidctl", dependencies: ["BoidCore"]),
+        // Stands in for claude / codex / agy in tests and demo mode.
+        .executableTarget(name: "fakeagent", swiftSettings: [.swiftLanguageMode(.v5)]),
         .testTarget(
             name: "BoidCoreTests",
-            dependencies: ["BoidCore"],
+            dependencies: ["BoidCore", "fakeagent", "boidctl"],
             exclude: ["Fixtures"]
         ),
     ]

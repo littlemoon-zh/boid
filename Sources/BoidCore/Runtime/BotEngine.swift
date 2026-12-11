@@ -21,6 +21,8 @@ public actor BotEngine {
     private var queue: [String: [String]] = [:]
     /// The last event id seen before the current run, per bot, to collect its answer.
     private var runStart: [String: Int64] = [:]
+    /// Bots whose next run is being set up (not started yet).
+    private var preparing: Set<String> = []
     private var lastStatus: [String: SessionStatus] = [:]
     private var observer: Task<Void, Never>?
 
@@ -70,20 +72,38 @@ public actor BotEngine {
         try await deliver(trimmed, to: bot)
     }
 
-    /// True while the bot is thinking.
-    public func isBusy(_ botID: String) async -> Bool {
-        guard let bot = try? await store.bot(id: botID), let sessionID = bot.sessionID else { return false }
-        return await manager.isRunning(sessionID)
+    /// True while the bot owes an answer: from a message (or event) until its
+    /// reply is in the chat, and while more messages wait in its queue.
+    ///
+    /// This is about the conversation, not the process: a CLI can take a moment
+    /// (or, when something holds it open, much longer) to exit after it answered,
+    /// and the chat must not keep saying "Thinking…" meanwhile.
+    public func isBusy(_ botID: String) -> Bool {
+        runStart[botID] != nil || preparing.contains(botID) || !(queue[botID] ?? []).isEmpty
     }
 
     // MARK: Delivery
 
     private func deliver(_ prompt: String, to bot: Bot) async throws {
-        var bot = bot
-        if let sessionID = bot.sessionID, await manager.isRunning(sessionID) {
+        // Busy (answer not posted yet, or the CLI still exiting): wait in line.
+        if isBusy(bot.id) {
             queue[bot.id, default: []].append(prompt)
+            changesContinuation.yield(bot.id)
             return
         }
+        if let sessionID = bot.sessionID, await manager.isRunning(sessionID) {
+            queue[bot.id, default: []].append(prompt)
+            changesContinuation.yield(bot.id)
+            return
+        }
+        try await run(prompt, for: bot)
+    }
+
+    /// Starts one run of the bot's conversation.
+    private func run(_ prompt: String, for bot: Bot) async throws {
+        preparing.insert(bot.id)
+        defer { preparing.remove(bot.id) }
+        var bot = bot
         try prepareFolders(for: bot)
         let workdir = paths.botWorkdir(bot.id).path
         let projects = try await store.projects()
@@ -105,7 +125,17 @@ public actor BotEngine {
             try await store.updateBot(bot)
         }
         runStart[bot.id] = try await store.events(sessionID: session.id).last?.id ?? 0
-        try await manager.start(sessionID: session.id, prompt: prompt)
+        do {
+            try await manager.start(sessionID: session.id, prompt: prompt)
+        } catch {
+            // A launch failure already marked the session failed, and the bot
+            // posts that; anything else would otherwise leave it "Thinking…".
+            if let stored = try? await store.session(id: session.id), !stored.status.isFinished {
+                runStart[bot.id] = nil
+            }
+            changesContinuation.yield(bot.id)
+            throw error
+        }
         changesContinuation.yield(bot.id)
     }
 
@@ -148,8 +178,29 @@ public actor BotEngine {
 
     private func botSessionChanged(_ session: Session) async {
         let botID = session.startedBy
-        guard session.status.isFinished, let start = runStart[botID] else { return }
-        runStart[botID] = nil
+        if session.status.isFinished, let start = runStart[botID] {
+            runStart[botID] = nil
+            await postAnswer(of: session, botID: botID, after: start)
+        }
+        // Next queued message: only once the answer is posted and the CLI has
+        // exited (a resumed run cannot start while the old process is alive).
+        // The manager reports the exit too, so this runs again when it happens.
+        guard runStart[botID] == nil, !preparing.contains(botID), !(queue[botID] ?? []).isEmpty else { return }
+        guard !(await manager.isRunning(session.id)) else { return }
+        guard var waiting = queue[botID], !waiting.isEmpty, runStart[botID] == nil, !preparing.contains(botID),
+              let bot = try? await store.bot(id: botID) else { return }
+        let next = waiting.removeFirst()
+        queue[botID] = waiting
+        do {
+            try await run(next, for: bot)
+        } catch {
+            _ = try? await store.send(from: bot.address, to: Address.human, kind: .escalate,
+                                      body: "Could not start: \(error)")
+            changesContinuation.yield(botID)
+        }
+    }
+
+    private func postAnswer(of session: Session, botID: String, after start: Int64) async {
         let events = (try? await store.events(sessionID: session.id, after: start)) ?? []
         var texts: [String] = []
         var failure: String?
@@ -168,14 +219,8 @@ public actor BotEngine {
         if let bot = try? await store.bot(id: botID) {
             _ = try? await store.send(from: bot.address, to: Address.human,
                                       kind: failure == nil ? .chat : .escalate, body: body)
-            changesContinuation.yield(botID)
-            if var waiting = queue[botID], !waiting.isEmpty {
-                await manager.wait(for: session.id)
-                let next = waiting.removeFirst()
-                queue[botID] = waiting
-                try? await deliver(next, to: bot)
-            }
         }
+        changesContinuation.yield(botID)
     }
 }
 
