@@ -1,0 +1,61 @@
+name: Release
+
+# Every merge to main builds boid.app and publishes it as a GitHub Release:
+# boid-<version>.dmg for manual download, boid-<version>.zip + appcast.xml
+# for Sparkle auto-updates. Version = 0.1.<run number>.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          echo "VERSION=0.1.${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
+      - name: Test core
+        run: scripts/annotate.sh "release test" swift test
+      - name: Package app
+        run: scripts/annotate.sh "release package" scripts/package-app.sh "$VERSION" "$BUILD"
+      - name: Sign update and write appcast
+        run: |
+          if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            echo "::warning title=auto-update::SPARKLE_ED_PRIVATE_KEY secret is not set; publishing the .dmg without an appcast (no auto-update for this version)."
+            exit 0
+          fi
+          export SPARKLE_PUBLIC_KEY=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" App/Info.plist)
+          zip="dist/boid-$VERSION.zip"
+          signature=$(swift scripts/sparkle-sign.swift "$zip")
+          url="https://github.com/${{ github.repository }}/releases/download/v$VERSION/boid-$VERSION.zip"
+          scripts/make-appcast.sh "$VERSION" "$BUILD" "$zip" "$signature" "$url" > dist/appcast.xml
+          cat dist/appcast.xml
+      - name: Publish release
+        run: |
+          files=("dist/boid-$VERSION.dmg" "dist/boid-$VERSION.zip")
+          [ -f dist/appcast.xml ] && files+=("dist/appcast.xml")
+          cat > notes.md <<NOTES
+          **下载**：[boid-$VERSION.dmg](https://github.com/${{ github.repository }}/releases/download/v$VERSION/boid-$VERSION.dmg)
+
+          第一次安装：打开 dmg，把 boid 拖进 Applications。因为没有 Apple 公证，第一次打开会被拦，
+          去「系统设置 → 隐私与安全性」最下面点「仍要打开」；或在终端运行
+          \`xattr -dr com.apple.quarantine /Applications/boid.app\`。之后的版本由 App 自动更新。
+
+          提交：${{ github.sha }}
+          NOTES
+          gh release create "v$VERSION" "${files[@]}" \
+            --title "boid $VERSION" --notes-file notes.md --target "${{ github.sha }}"

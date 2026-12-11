@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Builds boid.app (universal), ad-hoc signs it, and makes the .dmg (download)
+# and .zip (Sparkle update) archives in dist/.
+#   usage: scripts/package-app.sh <version> <build-number>
+set -euo pipefail
+version="${1:?version}"
+build="${2:?build number}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+dist="$root/dist"
+app="$dist/boid.app"
+
+cd "$root/App"
+archs=(--arch arm64 --arch x86_64)
+swift build -c release "${archs[@]}" --product BoidApp
+bin="$(swift build -c release "${archs[@]}" --show-bin-path)"
+
+rm -rf "$dist" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+cp "$bin/BoidApp" "$app/Contents/MacOS/boid"
+ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+# Resource bundles produced by SwiftPM, if any.
+for bundle in "$bin"/*.bundle; do
+  [ -e "$bundle" ] && ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
+done
+sed -e "s/__VERSION__/$version/" -e "s/__BUILD__/$build/" "$root/App/Info.plist" > "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
+
+# Ad-hoc signature (no Apple Developer ID). Sparkle verifies updates with EdDSA.
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
+lipo -info "$app/Contents/MacOS/boid"
+
+# Download: a .dmg with an Applications shortcut.
+staging="$dist/dmg"
+mkdir -p "$staging"
+ditto "$app" "$staging/boid.app"
+ln -s /Applications "$staging/Applications"
+hdiutil create -volname "boid $version" -srcfolder "$staging" -ov -format UDZO "$dist/boid-$version.dmg"
+rm -rf "$staging"
+
+# Update archive for Sparkle.
+ditto -c -k --sequesterRsrc --keepParent "$app" "$dist/boid-$version.zip"
+ls -la "$dist"
