@@ -108,6 +108,10 @@ public actor SessionManager {
             goalID: nil, title: draft.title, agent: draft.agent, workdir: workdir, model: draft.model,
             projectID: draft.project?.id, effort: draft.effort, permission: draft.permission,
             startedBy: draft.startedBy, branch: branch, pendingPrompt: queue ? draft.prompt : nil)
+        // The first prompt goes in the mailbox like every later message, so the
+        // transcript can show what the session was asked.
+        let sender = draft.startedBy == Address.you ? Address.human : Address.botAddress(draft.startedBy)
+        try await store.send(from: sender, to: session.id, kind: .chat, body: draft.prompt, sessionID: session.id)
         notifyChanged(session.id)
         if !queue { try await start(sessionID: session.id, prompt: draft.prompt) }
         return try await store.session(id: session.id) ?? session

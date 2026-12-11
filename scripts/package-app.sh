@@ -16,6 +16,9 @@ bin="$(swift build -c release "${archs[@]}" --show-bin-path)"
 
 rm -rf "$dist" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$bin/BoidApp" "$app/Contents/MacOS/boid"
+# boidctl rides along: bots call it to open sessions.
+(cd "$root" && swift build -c release "${archs[@]}" --product boidctl)
+cp "$(cd "$root" && swift build -c release "${archs[@]}" --show-bin-path)/boidctl" "$app/Contents/MacOS/boidctl"
 ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 # Resource bundles produced by SwiftPM, if any.
 for bundle in "$bin"/*.bundle; do
