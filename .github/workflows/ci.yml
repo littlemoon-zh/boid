@@ -25,7 +25,7 @@ jobs:
         run: scripts/annotate.sh "linux test" swift test --skip-build
 
   macos:
-    name: macOS (everything, incl. SwiftUI app)
+    name: macOS (core + SwiftUI app)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -35,5 +35,5 @@ jobs:
         run: scripts/annotate.sh "macos build" swift build --build-tests
       - name: Test
         run: scripts/annotate.sh "macos test" swift test --skip-build
-      - name: Build app binary (release)
-        run: scripts/annotate.sh "macos app" swift build -c release --product BoidApp
+      - name: Package app (dmg + update zip)
+        run: scripts/annotate.sh "macos app" scripts/package-app.sh 0.0.0 0

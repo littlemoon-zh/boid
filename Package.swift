@@ -1,13 +1,15 @@
 // swift-tools-version:6.0
 import PackageDescription
 
+// The portable core. The macOS app lives in App/ (its own package, so that
+// this one stays dependency-free and builds on Linux).
+
 let package = Package(
     name: "boid",
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "BoidCore", targets: ["BoidCore"]),
         .executable(name: "boidctl", targets: ["boidctl"]),
-        .executable(name: "BoidApp", targets: ["BoidApp"]),
     ],
     targets: [
         // On Linux we link the system libsqlite3 through this module map.
@@ -24,8 +26,6 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "boidctl", dependencies: ["BoidCore"]),
-        // SwiftUI shell. Builds only on macOS; on Linux it compiles to a stub.
-        .executableTarget(name: "BoidApp", dependencies: ["BoidCore"]),
         .testTarget(
             name: "BoidCoreTests",
             dependencies: ["BoidCore"],

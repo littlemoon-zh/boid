@@ -5,6 +5,7 @@ import SwiftUI
 @main
 struct BoidApp: App {
     @State private var model = AppModel()
+    @State private var updater = Updater()
 
     init() {
         // `swift run BoidApp` starts a plain executable; make it a regular,
@@ -20,15 +21,12 @@ struct BoidApp: App {
                 .frame(minWidth: 900, minHeight: 560)
         }
         .windowToolbarStyle(.unifiedCompact)
-    }
-}
-#else
-/// BoidApp is a SwiftUI app and only runs on macOS. On Linux this target
-/// builds to a stub so that `swift build` works for the whole package.
-@main
-enum BoidAppStub {
-    static func main() {
-        print("BoidApp requires macOS. Use `boidctl` on this platform.")
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { updater.checkForUpdates() }
+                    .disabled(!updater.isEnabled)
+            }
+        }
     }
 }
 #endif
