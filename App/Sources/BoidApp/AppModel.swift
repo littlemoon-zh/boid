@@ -187,6 +187,13 @@ final class AppModel {
             if await engine.isBusy(bot.id) { busy.insert(bot.id) }
         }
         busyBots = busy
+        if isDemo {
+            // Lets the CI smoke test check what the UI shows (e.g. no stuck "Thinking…").
+            let state: [String: Any] = ["thinkingBots": bots.filter { busy.contains($0.id) }.map(\.name)]
+            if let data = try? JSONSerialization.data(withJSONObject: state) {
+                try? data.write(to: paths.root.appendingPathComponent("ui-state.json"))
+            }
+        }
     }
 
     func select(_ selection: Selection?) {

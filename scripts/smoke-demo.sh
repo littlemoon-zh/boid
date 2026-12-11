@@ -31,6 +31,16 @@ echo "--- sessions"; q "SELECT title, agent, status, summary FROM sessions;"
 echo "--- bot chat"; q "SELECT sender, kind, substr(body,1,120) FROM messages WHERE sender LIKE 'bot:%' OR recipient LIKE 'bot:%';"
 [ "${answers:-0}" -ge 1 ] || fail "the demo bot never answered"
 [ "${finished:-0}" -ge 4 ] || fail "demo sessions did not finish (got ${finished:-0} of 4)"
+# What the UI shows: the bot answered, so it must not still say "Thinking…".
+echo "--- ui state"; cat "$home/ui-state.json" 2>/dev/null || echo "(none)"
+grep -q '"thinkingBots":\[\]' "$home/ui-state.json" 2>/dev/null \
+  || fail "the bot answered but the UI still shows it as Thinking: $(cat "$home/ui-state.json" 2>/dev/null)"
+# A small copy of the screenshot, printed into the log so it can be viewed
+# without downloading the artifact (decode between the markers with base64 -d).
+if [ -f "$out/demo.png" ]; then
+  sips -Z 1400 -s format jpeg -s formatOptions 70 "$out/demo.png" --out "$out/demo-small.jpg" >/dev/null 2>&1 \
+    && { echo "BEGIN-SCREENSHOT-BASE64"; base64 -i "$out/demo-small.jpg" | fold -w 4000; echo "END-SCREENSHOT-BASE64"; }
+fi
 running=$(q "SELECT COUNT(*) FROM sessions WHERE kind != 'bot' AND status = 'running';")
 [ "${running:-0}" -eq 1 ] || fail "expected exactly the hanging demo session to still run, got ${running:-0}"
 kill "$pid" 2>/dev/null
