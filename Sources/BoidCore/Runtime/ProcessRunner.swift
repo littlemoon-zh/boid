@@ -66,9 +66,16 @@ public final class ProcessRunner: @unchecked Sendable {
         return stream
     }
 
-    /// Asks the process to stop (SIGTERM).
-    public func terminate() {
-        if process.isRunning { process.terminate() }
+    /// Asks the process to stop with SIGTERM, then SIGKILLs it if it is still
+    /// running after `grace` seconds. (On Linux, Foundation can spawn children
+    /// that ignore SIGTERM, so the fallback matters.)
+    public func terminate(grace: TimeInterval = 2) {
+        guard process.isRunning else { return }
+        process.terminate()
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [self] in
+            if self.process.isRunning { kill(pid, SIGKILL) }
+        }
     }
 }
 
