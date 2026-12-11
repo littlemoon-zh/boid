@@ -153,16 +153,18 @@ public actor BotEngine {
         let events = (try? await store.events(sessionID: session.id, after: start)) ?? []
         var texts: [String] = []
         var failure: String?
+        var result = ""
         for stored in events {
             switch stored.event {
             case .text(let text): texts.append(text)
-            case .completed(let result, let isError, _): if isError { failure = result }
+            case .completed(let text, let isError, _): if isError { failure = text } else { result = text }
             case .rateLimited(let message, _): failure = message
             default: break
             }
         }
         var body = texts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        if body.isEmpty { body = failure ?? session.summary }
+        if let failure { body = body.isEmpty ? failure : body + "\n\n" + failure }
+        if body.isEmpty { body = result.isEmpty ? session.summary : result }
         if let bot = try? await store.bot(id: botID) {
             _ = try? await store.send(from: bot.address, to: Address.human,
                                       kind: failure == nil ? .chat : .escalate, body: body)

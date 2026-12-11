@@ -58,6 +58,27 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(events.last, .completed(result: "unknown model: nope", isError: true, usage: nil))
     }
 
+    func testAntigravityNestedStream() throws {
+        // The documented shape: each payload sits under the event's own name.
+        let events = try Fixture.parse("antigravity-nested.jsonl", with: AntigravityParser())
+        XCTAssertEqual(events, [
+            .started(externalID: "c-7", model: "gemini-3-pro"),
+            .sessionIdentified("c-7"),
+            .text("Hello there."),
+            .completed(result: "Hello there.", isError: false, usage: TokenUsage(inputTokens: 50, outputTokens: 3)),
+        ])
+    }
+
+    func testAntigravityPlainTextAndSilence() {
+        let plain = AntigravityParser()
+        XCTAssertEqual(plain.parse(line: "Hi, I am Gemini."), [])
+        XCTAssertEqual(plain.finish(), [.text("Hi, I am Gemini."),
+                                        .completed(result: "Hi, I am Gemini.", isError: false, usage: nil)])
+        guard case .completed(_, true, _)? = AntigravityParser().finish().last else {
+            return XCTFail("an empty run must be reported as a failure")
+        }
+    }
+
     func testGarbageLinesAreIgnored() {
         for parser in AgentKind.allCases.map({ $0.defaultAdapter().makeParser() }) {
             XCTAssertEqual(parser.parse(line: "not json"), [])
