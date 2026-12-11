@@ -15,10 +15,16 @@ public final class ProcessRunner: @unchecked Sendable {
     private let lock = NSLock()
     private var started = false
     public let spec: CommandSpec
+    /// How long to wait for stdout/stderr to close after the process exited.
+    public let pipeGrace: TimeInterval
 
-    public init(spec: CommandSpec) {
+    public init(spec: CommandSpec, pipeGrace: TimeInterval = 2) {
         self.spec = spec
+        self.pipeGrace = pipeGrace
     }
+
+    /// True until the process has exited.
+    public var isRunning: Bool { process.isRunning }
 
     public var processIdentifier: Int32 { process.processIdentifier }
 
@@ -58,8 +64,18 @@ public final class ProcessRunner: @unchecked Sendable {
         }
         Thread.detachNewThread {
             state.readStdout()
+            state.stdoutDone.signal()
+        }
+        let pipeGrace = self.pipeGrace
+        Thread.detachNewThread {
             state.process.waitUntilExit()
-            state.stderrDone.wait()
+            // Normally both pipes reach EOF right after the exit. A child the CLI
+            // left behind (a background shell, a helper) can keep them open for
+            // good, so the run ends anyway once the grace period is over.
+            let deadline = DispatchTime.now() + pipeGrace
+            _ = state.stdoutDone.wait(timeout: deadline)
+            _ = state.stderrDone.wait(timeout: deadline)
+            state.close()
             state.continuation.yield(.exited(status: state.process.terminationStatus, stderrTail: state.stderrTail()))
             state.continuation.finish()
         }
@@ -88,8 +104,12 @@ private final class ReaderState: @unchecked Sendable {
     let parser: any AgentEventParser
     let continuation: AsyncStream<RunOutput>.Continuation
     let stderrDone = DispatchSemaphore(value: 0)
+    let stdoutDone = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var stderrData = Data()
+    /// Guards the parser: once closed, a late stdout reader must not touch it.
+    private let parseLock = NSLock()
+    private var closed = false
     private static let stderrLimit = 16 * 1024
 
     init(process: Process, stdout: FileHandle, stderr: FileHandle,
@@ -114,14 +134,34 @@ private final class ReaderState: @unchecked Sendable {
             }
         }
         if !buffer.isEmpty { emit(buffer) }
-        for event in parser.finish() { continuation.yield(.event(event)) }
     }
 
     private func emit(_ lineData: Data) {
         guard let line = String(data: lineData, encoding: .utf8) else { return }
+        parseLock.lock()
+        defer { parseLock.unlock() }
+        guard !closed else { return }
         for event in parser.parse(line: line) {
             continuation.yield(.event(event))
         }
+    }
+
+    /// Ends parsing: flushes the parser once. Later stdout lines are dropped.
+    func close() {
+        parseLock.lock()
+        defer { parseLock.unlock() }
+        guard !closed else { return }
+        closed = true
+        var events = parser.finish()
+        if process.terminationStatus != 0 {
+            // A parser may call leftover plain text a successful answer; a
+            // non-zero exit says otherwise, so let the exit code decide.
+            events.removeAll {
+                if case .completed(_, false, _) = $0 { return true }
+                return false
+            }
+        }
+        for event in events { continuation.yield(.event(event)) }
     }
 
     func drainStderr() {

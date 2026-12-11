@@ -48,8 +48,13 @@ final class AppModel {
     private let engine: BotEngine?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
+    /// `boid --demo` (or BOID_DEMO=1): throwaway data, fake CLIs, sample content.
+    let isDemo: Bool
+
     init() {
-        let paths = BoidPaths.default()
+        let isDemo = DemoMode.isRequested()
+        self.isDemo = isDemo
+        let paths = isDemo ? DemoMode.makePaths() : BoidPaths.default()
         self.paths = paths
         do {
             let store = try paths.openStore()
@@ -63,9 +68,34 @@ final class AppModel {
             self.engine = nil
             self.errorMessage = String(localized: "Could not open the database: \(String(describing: error))")
         }
+        if isDemo { tasks.append(Task { [weak self] in await self?.startDemo() }) }
         tasks.append(Task { [weak self] in await self?.observeSessions() })
         tasks.append(Task { [weak self] in await self?.observeBots() })
         tasks.append(Task { [weak self] in await self?.pollQueue() })
+    }
+
+    private func startDemo() async {
+        guard let store, let manager, let engine else { return }
+        do {
+            let env = try DemoMode.environment(paths: paths, fakeagent: Self.helperPath("fakeagent"))
+            await manager.setBaseEnvironment(env)
+            let seeded = try await DemoMode.seed(store: store, manager: manager, engine: engine, paths: paths)
+            selectedBotID = seeded.bot.id
+            showBots = true
+            await refresh()
+            await loadBotChat()
+        } catch {
+            errorMessage = "Demo mode: \(error)"
+        }
+    }
+
+    /// A helper binary shipped next to the app's executable, else found on PATH.
+    static func helperPath(_ name: String) -> String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/\(name)").path
+        if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+        let sibling = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent(name).path
+        if let sibling, FileManager.default.isExecutableFile(atPath: sibling) { return sibling }
+        return name
     }
 
     /// boidctl ships inside boid.app; under `swift run` it is found on PATH.
@@ -157,6 +187,13 @@ final class AppModel {
             if await engine.isBusy(bot.id) { busy.insert(bot.id) }
         }
         busyBots = busy
+        if isDemo {
+            // Lets the CI smoke test check what the UI shows (e.g. no stuck "Thinking…").
+            let state: [String: Any] = ["thinkingBots": bots.filter { busy.contains($0.id) }.map(\.name)]
+            if let data = try? JSONSerialization.data(withJSONObject: state) {
+                try? data.write(to: paths.root.appendingPathComponent("ui-state.json"))
+            }
+        }
     }
 
     func select(_ selection: Selection?) {

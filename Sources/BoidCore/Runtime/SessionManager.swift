@@ -36,6 +36,14 @@ public actor SessionManager {
     /// How long an account cools down after a rate limit when the CLI gives no reset time.
     public var defaultCooldown: TimeInterval = 60 * 60
 
+    /// How long a CLI may keep running after it reported its result before boid
+    /// stops it. Until the process is gone the session still counts as running.
+    public private(set) var exitGrace: TimeInterval = 10
+
+    public func setExitGrace(_ seconds: TimeInterval) {
+        exitGrace = seconds
+    }
+
     public init(store: BoidStore,
                 adapters: [AgentKind: any AgentAdapter] = [:],
                 onOutput: OutputHandler? = nil) {
@@ -201,7 +209,11 @@ public actor SessionManager {
     public func stop(sessionID: String) async throws {
         guard let runner = runners[sessionID] else { return }
         finalized.insert(sessionID)
-        try await store.setStatus(sessionID, .cancelled, summary: "Stopped")
+        // A run that already gave its result keeps that status; only the
+        // lingering process goes.
+        if let session = try await store.session(id: sessionID), !session.status.isFinished {
+            try await store.setStatus(sessionID, .cancelled, summary: "Stopped")
+        }
         notifyChanged(sessionID)
         runner.terminate()
     }
@@ -259,10 +271,24 @@ public actor SessionManager {
             break
         case .rateLimited(let message, let resetsAt):
             await markRateLimited(sessionID, message: message, resetsAt: resetsAt)
+            stopIfLingering(sessionID)
         case .completed(let result, let isError, _):
             let line = Self.headline(result)
             await finalize(sessionID, isError ? .failed : .done,
                            summary: line.isEmpty ? (isError ? "Failed" : "Done") : line)
+            stopIfLingering(sessionID)
+        }
+    }
+
+    /// The CLI has given its result; if the process is still there after
+    /// `exitGrace`, stop it so the session (and a bot's "Thinking…") ends.
+    private func stopIfLingering(_ sessionID: String) {
+        guard let runner = runners[sessionID] else { return }
+        let grace = exitGrace
+        Task { [weak runner] in
+            try? await Task.sleep(nanoseconds: UInt64(grace * 1_000_000_000))
+            guard let runner, runner.isRunning else { return }
+            runner.terminate()
         }
     }
 
@@ -284,6 +310,9 @@ public actor SessionManager {
     private func runEnded(_ sessionID: String) {
         runners[sessionID] = nil
         tasks[sessionID] = nil
+        // `isRunning` just changed: tell observers, or a UI that last asked while
+        // the process was still exiting keeps showing it as busy.
+        notifyChanged(sessionID)
     }
 
     /// First non-empty line, clipped for a board card.
