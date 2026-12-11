@@ -1,0 +1,20 @@
+name: Remove beta
+
+# A pull request's beta (prerelease pr-<number>) goes away when the PR is
+# merged or closed; the merge itself ships through release.yml.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete prerelease and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete "pr-${{ github.event.pull_request.number }}" --yes --cleanup-tag --repo "${{ github.repository }}" || true

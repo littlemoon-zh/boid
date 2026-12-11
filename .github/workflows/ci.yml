@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Pull requests publish a beta build as a GitHub prerelease (tag pr-<number>).
+permissions:
+  contents: write
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -35,17 +39,55 @@ jobs:
         run: scripts/annotate.sh "macos build" swift build --build-tests
       - name: Test
         run: scripts/annotate.sh "macos test" swift test --skip-build
-      - name: Package app (dmg + update zip)
-        run: scripts/annotate.sh "macos app" scripts/package-app.sh 0.0.0 0
+      - name: Package beta app (boid Beta.app + dmg)
+        env:
+          BOID_CHANNEL: beta
+        run: |
+          version="beta-${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || github.ref_name }}.${{ github.run_number }}"
+          version="${version//\//-}"
+          echo "BETA_VERSION=$version" >> "$GITHUB_ENV"
+          scripts/annotate.sh "macos app" scripts/package-app.sh "$version" "${{ github.run_number }}"
       - name: Demo smoke test (real app, fake CLIs)
-        run: scripts/smoke-demo.sh dist/boid.app dist/smoke
+        run: scripts/smoke-demo.sh "dist/boid Beta.app" dist/smoke
       - name: Upload test build and screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: boid-test-build-${{ github.sha }}
           path: |
-            dist/boid-0.0.0.dmg
+            dist/boid-Beta.dmg
             dist/smoke/
           if-no-files-found: ignore
           retention-days: 14
+      - name: Publish beta for this pull request
+        # Only for PRs from this repository (a fork's token cannot write releases).
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tag="pr-$PR"
+          link="https://github.com/${{ github.repository }}/releases/download/$tag/boid-Beta.dmg"
+          cat > beta-notes.md <<NOTES
+          **Beta for PR #$PR:** $PR_TITLE
+
+          **Download:** [boid-Beta.dmg]($link) · build $BETA_VERSION · commit ${HEAD_SHA:0:7}
+
+          Installs as **boid Beta**, next to boid. It keeps its own data (~/Library/Application Support/boid-beta), so your real projects and bots are untouched, and it does not auto-update: this link always has the newest build of the PR. First launch: System Settings → Privacy & Security → Open Anyway (or \`xattr -dr com.apple.quarantine "/Applications/boid Beta.app"\`).
+
+          <details><summary>简体中文</summary>
+
+          **PR #$PR 的测试版：** $PR_TITLE
+
+          **下载：** [boid-Beta.dmg]($link) · 构建 $BETA_VERSION · 提交 ${HEAD_SHA:0:7}
+
+          安装后叫 **boid Beta**，和正式版并排存在。它用自己的数据目录（~/Library/Application Support/boid-beta），不会动正式版的项目和 Bot，也不会自动更新：这个链接永远是这个 PR 最新的构建。第一次打开：系统设置 → 隐私与安全性 → 仍要打开（或运行 \`xattr -dr com.apple.quarantine "/Applications/boid Beta.app"\`）。
+
+          </details>
+          NOTES
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" dist/boid-Beta.dmg --prerelease --target "$HEAD_SHA" \
+            --title "boid Beta · PR #$PR" --notes-file beta-notes.md
+          echo "::notice title=Beta build::$link"
