@@ -8,7 +8,7 @@ import Observation
 @MainActor
 @Observable
 final class AppModel {
-    var board = Board(groups: [])
+    var board: Board = Board()
     var accounts: [Account] = []
     var selectedSessionID: String?
     var selectedEvents: [StoredEvent] = []

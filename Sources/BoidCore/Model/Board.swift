@@ -7,12 +7,21 @@ public struct Board: Sendable, Equatable {
         public var sessions: [Session]
         public var id: String { goal?.id ?? "ungrouped" }
 
+        public init(goal: Goal?, sessions: [Session]) {
+            self.goal = goal
+            self.sessions = sessions
+        }
+
         /// A goal is collapsed by default once every session in it has finished.
         public var isFinished: Bool { !sessions.isEmpty && sessions.allSatisfy { $0.status.isFinished } }
         public var needsHuman: Bool { sessions.contains { $0.status == .waitingHuman } }
     }
 
     public var groups: [Group]
+
+    public init(groups: [Group] = []) {
+        self.groups = groups
+    }
 
     public static func arrange(goals: [Goal], sessions: [Session]) -> Board {
         let byGoal = Dictionary(grouping: sessions) { $0.goalID ?? "" }
