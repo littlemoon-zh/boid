@@ -1,62 +1,69 @@
 # boid
 
-一个本地 macOS App：你只跟一个 Bot 说话，由它替你开、管、收 Claude Code / Codex / Antigravity 的 agent 会话。设计文档见项目里的《个人多智能体协作框架设计提案》。
+**English** | [简体中文](README.zh-CN.md)
 
-**下载**：[最新版本](https://github.com/littlemoon-zh/boid/releases/latest)（下载 `boid-<版本>.dmg`）。每次合并到 main 都会自动发一个新版本，装好之后 App 会通过 Sparkle 自动更新。第一次打开时 macOS 会因为没有公证而拦截，去「系统设置 → 隐私与安全性」点「仍要打开」即可（只需一次）。
+A local macOS app for running many coding agents at once. You talk to one Bot; it opens, tracks and wraps up Claude Code, Codex and Antigravity sessions for you, grouped by goal on a single board.
 
-当前进度：**M0 骨架 + M1 核心**（三家适配器、会话管理、看板数据）。Bot（M2）、记忆（M3）、账号池自动换号（M4）还没做。
+**Download:** [latest release](https://github.com/littlemoon-zh/boid/releases/latest) (get `boid-<version>.dmg`). Every merge to `main` ships a new version, and the installed app updates itself through Sparkle. boid is not notarized by Apple, so the first launch is blocked once: open **System Settings → Privacy & Security** and click **Open Anyway**.
 
-## 结构
+Status: **M0 skeleton + M1 core** (three CLI adapters, session management, board data). The Bot (M2), shared memory (M3) and automatic account switching (M4) are not built yet.
+
+## Layout
 
 ```
-Package.swift
+Package.swift          Core package: no dependencies, builds and tests on macOS and Linux
 Sources/
-  BoidCore/            纯 Swift，macOS 和 Linux 都能编译和测试
-    Storage/           SQLite 封装（无第三方依赖）、表结构迁移、BoidStore（actor）
-    Model/             Goal / Session / Account / MailMessage、会话状态机、看板排序
-    Agents/            统一事件 AgentEvent；Claude Code / Codex / Antigravity 三个适配器和流解析器
-    Runtime/           ProcessRunner（起进程、逐行解析）、SessionManager（开会话、续接、停止）、
-                       Instructions（写 CLAUDE.md / AGENTS.md / GEMINI.md）、BoidPaths
-  CSQLite/             Linux 上链接系统 libsqlite3 用
-  boidctl/             命令行工具，不开 App 也能开会话、看看板
-Tests/BoidCoreTests/   单元测试 + 三家 CLI 的录制事件样本（Fixtures/）
-App/                   macOS App（单独的 package，依赖上层的 BoidCore 和 Sparkle）
-  Sources/BoidApp/     SwiftUI 界面、Sparkle 自动更新
-  Info.plist           打包时用的模板（版本号、更新源、更新签名公钥）
+  BoidCore/
+    Storage/           SQLite wrapper, schema migrations, BoidStore (actor)
+    Model/             Goal / Session / Account / MailMessage, session state machine, board ordering
+    Agents/            AgentEvent; adapters and stream parsers for Claude Code, Codex, Antigravity
+    Runtime/           ProcessRunner, SessionManager (start, resume, stop), Instructions
+                       (writes CLAUDE.md / AGENTS.md / GEMINI.md), login-shell environment, BoidPaths
+  CSQLite/             Links the system libsqlite3 on Linux
+  boidctl/             Command-line tool: start sessions and view the board without the app
+Tests/BoidCoreTests/   Unit tests plus recorded event streams from the three CLIs (Fixtures/)
+App/                   The macOS app (its own package; depends on BoidCore and Sparkle)
+  Sources/BoidApp/     SwiftUI UI, Sparkle updater, Settings
+  Resources/*.lproj/   UI translations (English base, Simplified Chinese)
+  Info.plist           Bundle template (version, update feed, update signing public key)
 scripts/
-  package-app.sh       打包 boid.app（universal）、.dmg、.zip
-  sparkle-sign.swift   用 EdDSA 私钥给更新包签名
-  make-appcast.sh      生成 Sparkle 的 appcast.xml
+  package-app.sh       Builds a universal boid.app, .dmg and update .zip
+  sparkle-sign.swift   Signs an update with the EdDSA private key
+  make-appcast.sh      Writes Sparkle's appcast.xml
 ```
 
-## 在 Mac 上跑
+## Running on a Mac
 
-需要 Xcode 16 或更新（Swift 6），macOS 14+。
+Requires Xcode 16 or later (Swift 6) and macOS 14+.
 
 ```sh
-swift test                      # 跑测试
-(cd App && swift run BoidApp)   # 不打包直接跑 App（这种方式不启用自动更新）
-scripts/package-app.sh 0.0.1 1  # 打包到 dist/
-swift run boidctl run claude "看看这个目录里有什么" --cwd ~/some/project
-swift run boidctl board         # 命令行看看板
-swift run boidctl parse codex recorded.jsonl   # 用录下来的事件流检查解析器
+swift test                      # run the tests
+(cd App && swift run BoidApp)   # run the app unpackaged (auto-update is off this way)
+scripts/package-app.sh 0.0.1 1  # package into dist/
+swift run boidctl run claude "What's in this folder?" --cwd ~/some/project
+swift run boidctl board         # the board, in the terminal
+swift run boidctl parse codex recorded.jsonl   # check a recorded stream against the parser
 ```
 
-数据放在 `~/Library/Application Support/boid/`（可用 `BOID_HOME` 改）：`boid.sqlite` 是运行时状态，`runs/<会话id>/` 是没指定目录时会话的工作目录。
+Data lives in `~/Library/Application Support/boid/` (override with `BOID_HOME`): `boid.sqlite` holds runtime state, and `runs/<session-id>/` is the working folder of sessions that weren't given one.
 
-## 三家 CLI 的调用方式
+## How each CLI is driven
 
-| Agent | 命令 | 续接 | 账号隔离 |
+| Agent | Command | Resume | Account isolation |
 | --- | --- | --- | --- |
-| Claude Code | `claude -p <任务> --output-format stream-json --verbose` | `--resume <session_id>` | `CLAUDE_CONFIG_DIR` |
-| Codex | `codex exec --json --skip-git-repo-check --sandbox workspace-write <任务>` | `codex exec --json … resume <thread_id> <任务>` | `CODEX_HOME` |
-| Antigravity | `agy --output-format stream-json -p <任务>` | `--conversation <id>` | 待实测（可选：按账号换 HOME） |
+| Claude Code | `claude -p <task> --output-format stream-json --verbose` | `--resume <session_id>` | `CLAUDE_CONFIG_DIR` |
+| Codex | `codex exec --json --skip-git-repo-check --sandbox workspace-write <task>` | `codex exec --json … resume <thread_id> <task>` | `CODEX_HOME` |
+| Antigravity | `agy --output-format stream-json -p <task>` | `--conversation <id>` | to be verified (optional: a HOME per account) |
 
-所有 CLI 的 stdin 都接 `/dev/null`（`agy -p` 在非终端下不关 stdin 可能卡住）。插话 = 用同一个 session id 续接一次新的运行。
+Every CLI gets `/dev/null` as stdin (`agy -p` can hang otherwise when not on a terminal), and runs with the login shell's environment so that a Finder-launched app finds the CLIs on your PATH. Sending a message to a session starts a new run that resumes the same CLI session.
 
-## CI 和发布
+## Languages
 
-- `ci.yml`：每次推送在 Linux（BoidCore、boidctl）和 macOS（核心 + 打包 App）上编译和测试，编译错误以 annotation 形式挂在 check 上。
-- `release.yml`：每次合并到 main，打包并发布 `v0.1.<序号>` 到 GitHub Releases，附 `.dmg`、`.zip` 和 `appcast.xml`。
-- 自动更新签名：更新包用 EdDSA 私钥签名，私钥放在仓库 Actions secret `SPARKLE_ED_PRIVATE_KEY`，公钥写在 `App/Info.plist`。没有这个 secret 时仍会发布 dmg，只是不生成 appcast。
-- App 只做了 ad-hoc 签名，没有 Apple 公证。
+The app follows the system language (English or Simplified Chinese). You can override it in **Settings → General → Language**; it applies after a restart. Translations live in `App/Resources/<lang>.lproj/Localizable.strings`, keyed by the English text. To add a language, add a `.lproj` folder and list it under `CFBundleLocalizations` in `App/Info.plist`.
+
+## CI and releases
+
+- `ci.yml`: every push builds and tests on Linux (BoidCore, boidctl) and macOS (core + packaged app). Compiler errors show up as annotations on the check.
+- `release.yml`: every merge to `main` publishes `v0.1.<n>` to GitHub Releases with a `.dmg`, an update `.zip` and `appcast.xml`.
+- Update signing: updates are signed with an EdDSA key. The private key is the Actions secret `SPARKLE_ED_PRIVATE_KEY`; the public key is in `App/Info.plist`. Without the secret, releases still ship the `.dmg` but no appcast.
+- The app is ad-hoc signed only, not notarized.

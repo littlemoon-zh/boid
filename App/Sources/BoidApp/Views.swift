@@ -45,7 +45,7 @@ struct AccountBar: View {
     var body: some View {
         HStack(spacing: 12) {
             if model.accounts.isEmpty {
-                Text("账号：使用各 CLI 的默认登录（账号池在 M4）")
+                Text("Accounts: using each CLI's default login (account pool comes in M4)")
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(model.accounts) { account in
@@ -87,8 +87,8 @@ struct LauncherPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("开一个会话").font(.headline)
-            Text("Bot 在 M2 接入；现在先手动开会话。")
+            Text("Start a Session").font(.headline)
+            Text("The Bot arrives in M2. For now, start sessions by hand.")
                 .font(.caption).foregroundStyle(.secondary)
 
             Picker("Agent", selection: $agent) {
@@ -98,14 +98,14 @@ struct LauncherPane: View {
             }
             .pickerStyle(.segmented)
 
-            TextField("目标（留空则用任务第一行）", text: $goalTitle)
-            TextField("模型（可选）", text: $modelName)
+            TextField("Goal (defaults to the task's first line)", text: $goalTitle)
+            TextField("Model (optional)", text: $modelName)
             HStack {
-                TextField("工作目录（可选）", text: $workdir)
-                Button("选择…") { chooseFolder() }
+                TextField("Working folder (optional)", text: $workdir)
+                Button("Choose…") { chooseFolder() }
             }
 
-            Text("任务").font(.subheadline)
+            Text("Task").font(.subheadline)
             TextEditor(text: $prompt)
                 .font(.body)
                 .frame(minHeight: 120)
@@ -123,7 +123,7 @@ struct LauncherPane: View {
                         isLaunching = false
                     }
                 } label: {
-                    Label("开会话", systemImage: "play.fill")
+                    Label("Start", systemImage: "play.fill")
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLaunching)
@@ -154,8 +154,8 @@ struct BoardPane: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if model.board.groups.isEmpty {
-                    ContentUnavailableView("还没有会话", systemImage: "rectangle.stack",
-                                           description: Text("在左边写一个任务，开第一个会话。"))
+                    ContentUnavailableView("No Sessions Yet", systemImage: "rectangle.stack",
+                                           description: Text("Write a task on the left to start your first session."))
                         .padding(.top, 80)
                 }
                 ForEach(model.board.groups) { group in
@@ -186,14 +186,14 @@ struct GoalSection: View {
             .padding(.top, 6)
         } label: {
             HStack {
-                Text(group.goal?.title ?? "未归组").font(.headline)
+                (group.goal.map { Text(verbatim: $0.title) } ?? Text("Ungrouped")).font(.headline)
                 Text("\(group.sessions.count)").font(.caption).foregroundStyle(.secondary)
                 if group.needsHuman {
-                    Text("等你").font(.caption.bold()).foregroundStyle(.orange)
+                    Text("Needs You").font(.caption.bold()).foregroundStyle(.orange)
                 }
                 Spacer()
                 if let goal = group.goal, group.isFinished {
-                    Button("归档") { Task { await model.archive(goalID: goal.id) } }
+                    Button("Archive") { Task { await model.archive(goalID: goal.id) } }
                         .buttonStyle(.borderless)
                         .font(.caption)
                 }
@@ -253,22 +253,22 @@ struct SessionDetailView: View {
                     Circle().fill(session.status.color).frame(width: 9, height: 9)
                     Text(session.title).font(.headline).lineLimit(2)
                 }
-                Text("\(session.agent.displayName) · \(session.status.label) · 第 \(session.attempts) 次运行")
+                Text("\(session.agent.displayName) · \(session.status.label) · run \(session.attempts)")
                     .font(.caption).foregroundStyle(.secondary)
 
                 HStack {
                     if session.status == .running {
-                        Button("停止") { Task { await model.stop() } }
+                        Button("Stop") { Task { await model.stop() } }
                     }
                     if let externalID = session.externalID {
-                        Button("复制续接命令") {
+                        Button("Copy Resume Command") {
                             let line = "cd \(CommandSpec.quote(session.workdir)) && "
                                 + session.agent.interactiveResumeCommand(externalID: externalID)
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(line, forType: .string)
                         }
                     }
-                    Button("打开目录") {
+                    Button("Open Folder") {
                         NSWorkspace.shared.open(URL(fileURLWithPath: session.workdir))
                     }
                 }
@@ -289,16 +289,16 @@ struct SessionDetailView: View {
                 }
 
                 HStack {
-                    TextField("插话（会续接这个会话）", text: $draft)
+                    TextField("Message (resumes this session)", text: $draft)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(sendDraft)
-                    Button("发送", action: sendDraft)
+                    Button("Send", action: sendDraft)
                         .disabled(session.status == .running || draft.isEmpty)
                 }
             }
             .padding()
         } else {
-            Text("选一个会话").foregroundStyle(.secondary)
+            Text("Select a session").foregroundStyle(.secondary)
         }
     }
 
@@ -323,12 +323,12 @@ extension SessionStatus {
 
     var label: String {
         switch self {
-        case .pending: return "排队中"
-        case .running: return "运行中"
-        case .waitingHuman: return "等你"
-        case .done: return "完成"
-        case .failed: return "失败"
-        case .cancelled: return "已停止"
+        case .pending: return String(localized: "Pending")
+        case .running: return String(localized: "Running")
+        case .waitingHuman: return String(localized: "Needs You")
+        case .done: return String(localized: "Done")
+        case .failed: return String(localized: "Failed")
+        case .cancelled: return String(localized: "Stopped")
         }
     }
 }

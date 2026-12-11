@@ -1,0 +1,3 @@
+/* English is the base language: keys are shown as-is. Only format keys need entries. */
+
+"%@ · %@ · run %lld" = "%1$@ · %2$@ · run %3$lld";

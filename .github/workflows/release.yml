@@ -49,13 +49,19 @@ jobs:
           files=("dist/boid-$VERSION.dmg" "dist/boid-$VERSION.zip")
           [ -f dist/appcast.xml ] && files+=("dist/appcast.xml")
           cat > notes.md <<NOTES
-          **下载**：[boid-$VERSION.dmg](https://github.com/${{ github.repository }}/releases/download/v$VERSION/boid-$VERSION.dmg)
+          **Download:** [boid-$VERSION.dmg](https://github.com/${{ github.repository }}/releases/download/v$VERSION/boid-$VERSION.dmg)
 
-          第一次安装：打开 dmg，把 boid 拖进 Applications。因为没有 Apple 公证，第一次打开会被拦，
-          去「系统设置 → 隐私与安全性」最下面点「仍要打开」；或在终端运行
-          \`xattr -dr com.apple.quarantine /Applications/boid.app\`。之后的版本由 App 自动更新。
+          **First install:** open the dmg and drag boid into Applications. boid is not notarized by Apple, so macOS blocks the first launch: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (or run \`xattr -dr com.apple.quarantine /Applications/boid.app\`). Later versions install themselves through the app's auto-update.
 
-          提交：${{ github.sha }}
+          <details><summary>简体中文</summary>
+
+          **下载：** [boid-$VERSION.dmg](https://github.com/${{ github.repository }}/releases/download/v$VERSION/boid-$VERSION.dmg)
+
+          **首次安装：** 打开 dmg，把 boid 拖进「应用程序」。boid 没有经过 Apple 公证，第一次打开会被拦截：打开「系统设置 → 隐私与安全性」，滚到下面点「仍要打开」（或在终端运行 \`xattr -dr com.apple.quarantine /Applications/boid.app\`）。之后的版本由 App 自动更新。
+
+          </details>
+
+          Commit: ${{ github.sha }}
           NOTES
           gh release create "v$VERSION" "${files[@]}" \
             --title "boid $VERSION" --notes-file notes.md --target "${{ github.sha }}"

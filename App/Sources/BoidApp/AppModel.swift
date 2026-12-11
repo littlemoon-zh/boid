@@ -29,7 +29,7 @@ final class AppModel {
         } catch {
             self.store = nil
             self.manager = nil
-            self.errorMessage = "无法打开数据库：\(error)"
+            self.errorMessage = String(localized: "Could not open the database: \(String(describing: error))")
         }
         observer = Task { [weak self] in await self?.observe() }
     }

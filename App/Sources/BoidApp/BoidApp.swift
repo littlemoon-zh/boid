@@ -23,9 +23,14 @@ struct BoidApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("检查更新…") { updater.checkForUpdates() }
+                Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.isEnabled)
             }
+        }
+
+        Settings {
+            SettingsView()
+                .environment(updater)
         }
     }
 }
