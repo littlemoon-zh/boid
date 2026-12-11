@@ -21,6 +21,11 @@ ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 for bundle in "$bin"/*.bundle; do
   [ -e "$bundle" ] && ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
 done
+# UI translations (English is the base; keys are the English strings).
+for lproj in "$root/App/Resources/"*.lproj; do
+  ditto "$lproj" "$app/Contents/Resources/$(basename "$lproj")"
+  plutil -lint "$app/Contents/Resources/$(basename "$lproj")/Localizable.strings"
+done
 sed -e "s/__VERSION__/$version/" -e "s/__BUILD__/$build/" "$root/App/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
