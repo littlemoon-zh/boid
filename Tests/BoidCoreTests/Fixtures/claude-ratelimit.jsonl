@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","cwd":"/tmp/work","session_id":"c0ffee00-aaaa-bbbb-cccc-ddddeeeeffff","tools":[],"model":"claude-sonnet-5-5"}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Claude AI usage limit reached|1765450800","session_id":"c0ffee00-aaaa-bbbb-cccc-ddddeeeeffff"}

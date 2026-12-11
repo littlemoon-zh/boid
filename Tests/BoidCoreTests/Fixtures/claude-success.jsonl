@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","cwd":"/tmp/work","session_id":"c0ffee00-1111-2222-3333-444455556666","tools":["Bash","Read","Edit"],"model":"claude-sonnet-5-5","permissionMode":"default"}
+{"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"I'll look at the project layout first."}]},"session_id":"c0ffee00-1111-2222-3333-444455556666"}
+{"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls -la","description":"List files"}}]},"session_id":"c0ffee00-1111-2222-3333-444455556666"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"total 0","is_error":false}]},"session_id":"c0ffee00-1111-2222-3333-444455556666"}
+{"type":"assistant","message":{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"text","text":"The folder is empty.\nNothing to change."}]},"session_id":"c0ffee00-1111-2222-3333-444455556666"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":4210,"num_turns":3,"result":"The folder is empty.\nNothing to change.","session_id":"c0ffee00-1111-2222-3333-444455556666","total_cost_usd":0.0123,"usage":{"input_tokens":1200,"output_tokens":85}}

@@ -1,0 +1,2 @@
+{"type":"init","cwd":"/tmp/work","tools":[],"permission_mode":"auto","model":"nope"}
+{"type":"result","conversation_id":"conv-43","status":"ERROR","response":"","error":"unknown model: nope"}
