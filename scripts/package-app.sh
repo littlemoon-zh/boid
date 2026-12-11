@@ -19,6 +19,9 @@ cp "$bin/BoidApp" "$app/Contents/MacOS/boid"
 # boidctl rides along: bots call it to open sessions.
 (cd "$root" && swift build -c release "${archs[@]}" --product boidctl)
 cp "$(cd "$root" && swift build -c release "${archs[@]}" --show-bin-path)/boidctl" "$app/Contents/MacOS/boidctl"
+# fakeagent powers demo mode (`boid.app/Contents/MacOS/boid --demo`): fake claude/codex/agy.
+(cd "$root" && swift build -c release "${archs[@]}" --product fakeagent)
+cp "$(cd "$root" && swift build -c release "${archs[@]}" --show-bin-path)/fakeagent" "$app/Contents/MacOS/fakeagent"
 ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 # Resource bundles produced by SwiftPM, if any.
 for bundle in "$bin"/*.bundle; do

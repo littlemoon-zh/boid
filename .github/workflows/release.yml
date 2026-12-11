@@ -32,11 +32,13 @@ jobs:
         run: scripts/annotate.sh "release test" swift test
       - name: Package app
         run: scripts/annotate.sh "release package" scripts/package-app.sh "$VERSION" "$BUILD"
+      - name: Demo smoke test (real app, fake CLIs)
+        run: scripts/smoke-demo.sh dist/boid.app dist/smoke
       - name: Sign update and write appcast
         run: |
           if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
-            echo "::warning title=auto-update::SPARKLE_ED_PRIVATE_KEY secret is not set; publishing the .dmg without an appcast (no auto-update for this version)."
-            exit 0
+            echo "::error title=auto-update::SPARKLE_ED_PRIVATE_KEY secret is not set; without it there is no appcast and installed apps never update."
+            exit 1
           fi
           export SPARKLE_PUBLIC_KEY=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" App/Info.plist)
           zip="dist/boid-$VERSION.zip"
@@ -65,3 +67,18 @@ jobs:
           NOTES
           gh release create "v$VERSION" "${files[@]}" \
             --title "boid $VERSION" --notes-file notes.md --target "${{ github.sha }}"
+      - name: Check that auto-update sees this version
+        run: |
+          # What Sparkle in installed copies reads (SUFeedURL in Info.plist).
+          feed=$(/usr/libexec/PlistBuddy -c "Print :SUFeedURL" App/Info.plist)
+          for attempt in 1 2 3 4 5 6; do
+            sleep 10
+            curl -fsSL "$feed" -o served.xml && grep -q "<sparkle:version>$BUILD</sparkle:version>" served.xml && break
+            echo "appcast does not list build $BUILD yet (attempt $attempt)"
+          done
+          grep -q "<sparkle:version>$BUILD</sparkle:version>" served.xml \
+            || { echo "::error title=auto-update::$feed does not list build $BUILD"; cat served.xml; exit 1; }
+          grep -q 'sparkle:edSignature=' served.xml || { echo "::error title=auto-update::appcast has no signature"; exit 1; }
+          zip_url=$(grep -o 'url="[^"]*"' served.xml | head -1 | cut -d'"' -f2)
+          curl -fsSIL "$zip_url" -o /dev/null || { echo "::error title=auto-update::update archive not downloadable: $zip_url"; exit 1; }
+          echo "auto-update OK: $feed lists $VERSION ($BUILD) and $zip_url downloads"

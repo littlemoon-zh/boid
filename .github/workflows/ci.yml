@@ -37,3 +37,15 @@ jobs:
         run: scripts/annotate.sh "macos test" swift test --skip-build
       - name: Package app (dmg + update zip)
         run: scripts/annotate.sh "macos app" scripts/package-app.sh 0.0.0 0
+      - name: Demo smoke test (real app, fake CLIs)
+        run: scripts/smoke-demo.sh dist/boid.app dist/smoke
+      - name: Upload test build and screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boid-test-build-${{ github.sha }}
+          path: |
+            dist/boid-0.0.0.dmg
+            dist/smoke/
+          if-no-files-found: ignore
+          retention-days: 14
