@@ -60,7 +60,11 @@ public struct BoidPaths: Sendable {
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/share")
-        return BoidPaths(root: base.appendingPathComponent("boid", isDirectory: true))
+        // Beta builds ("boid Beta.app") set BoidDataFolder so they never touch
+        // the release app's data.
+        let folder = (Bundle.main.object(forInfoDictionaryKey: "BoidDataFolder") as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "boid"
+        return BoidPaths(root: base.appendingPathComponent(folder, isDirectory: true))
     }
 
     public var database: URL { root.appendingPathComponent("boid.sqlite") }

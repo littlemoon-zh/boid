@@ -59,9 +59,11 @@ swift run boidctl parse codex recorded.jsonl   # 用录下来的事件流检查�
 
 ## CI 和发布
 
-- `ci.yml`：每次推送在 Linux（BoidCore、boidctl）和 macOS（核心 + 打包 App）上编译和测试，编译错误以 annotation 形式挂在 check 上。
-- `release.yml`：每次合并到 main，打包并发布 `v0.1.<序号>` 到 GitHub Releases，附 `.dmg`、`.zip` 和 `appcast.xml`。
-- 自动更新签名：更新包用 EdDSA 私钥签名，私钥放在仓库 Actions secret `SPARKLE_ED_PRIVATE_KEY`，公钥写在 `App/Info.plist`。没有这个 secret 时仍会发布 dmg，只是不生成 appcast。
+- 改动上线的流程：测试通过 → 发布这个 PR 的**测试版** → 你试用 → 合并 → 正式发布。
+- `ci.yml`：每次推送在 Linux（BoidCore、boidctl）和 macOS（核心 + 打包 App）上编译和测试，包括用 `fakeagent`（冒充 claude / codex / agy）跑的端到端测试，以及用演示模式（`boid --demo`）启动打包好的 App 的冒烟测试。编译错误以 annotation 形式挂在 check 上。
+- 测试版：每个 PR 会发一个预发布版本 `pr-<编号>`，附 `boid-Beta.dmg`（链接 `releases/download/pr-<编号>/boid-Beta.dmg`，永远是这个 PR 最新的构建）。**boid Beta** 和正式版并排安装，用自己的数据目录（`~/Library/Application Support/boid-beta`），不自动更新。PR 合并或关闭后预发布会被删掉（`beta-cleanup.yml`）。
+- `release.yml`：每次合并到 main，先跑测试和演示冒烟测试，再发布 `v0.1.<序号>` 到 GitHub Releases，附 `.dmg`、`.zip` 和 `appcast.xml`，并检查线上 appcast 已列出新版本。
+- 自动更新签名：更新包用 EdDSA 私钥签名，私钥放在仓库 Actions secret `SPARKLE_ED_PRIVATE_KEY`，公钥写在 `App/Info.plist`。没有这个 secret 时发布会失败。
 - App 只做了 ad-hoc 签名，没有 Apple 公证。
 
 ## 界面语言
