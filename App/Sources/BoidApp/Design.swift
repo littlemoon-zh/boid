@@ -87,18 +87,40 @@ struct IconButton: View {
     }
 }
 
+// Draw the static artwork into a bitmap once per appearance. SwiftUI Canvas
+// requires a working Metal pipeline even for simple paths on virtual displays.
+private func artwork(width: Int, height: Int, draw: (CGContext) -> Void) -> Image {
+    let scale = 3
+    guard let context = CGContext(data: nil, width: width * scale, height: height * scale, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        return Image(systemName: "paperplane.fill")
+    }
+    context.translateBy(x: 0, y: CGFloat(height * scale))
+    context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+    draw(context)
+    guard let image = context.makeImage() else { return Image(systemName: "paperplane.fill") }
+    return Image(decorative: image, scale: CGFloat(scale))
+}
+
 /// The two folds of a paper swift. The same shape appears in the flock.
 struct SwiftMark: View {
+    @Environment(\.colorScheme) private var scheme
+    private static let light = mark(.light)
+    private static let dark = mark(.dark)
+
     var body: some View {
-        Canvas { context, size in
-            context.scaleBy(x: size.width / 40, y: size.height / 36)
-            Self.draw(&context, tint: Theme.orange)
-        }
-        .aspectRatio(40/36, contentMode: .fit)
-        .accessibilityHidden(true)
+        (scheme == .dark ? Self.dark : Self.light)
+            .resizable().scaledToFit().accessibilityHidden(true)
     }
 
-    static func draw(_ context: inout GraphicsContext, tint: Color) {
+    private static func mark(_ scheme: ColorScheme) -> Image {
+        var env = EnvironmentValues()
+        env.colorScheme = scheme
+        return artwork(width: 40, height: 36) { draw($0, tint: Theme.orange.resolve(in: env).cgColor) }
+    }
+
+    static func draw(_ context: CGContext, tint: CGColor) {
         func triangle(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Path {
             Path { path in
                 path.move(to: a)
@@ -110,23 +132,43 @@ struct SwiftMark: View {
         let tail = CGPoint(x: 1, y: 33)
         let fold = CGPoint(x: 19, y: 16)
         let beak = CGPoint(x: 40, y: 7)
-        context.fill(triangle(tail, fold, beak), with: .color(tint))
-        context.fill(triangle(.init(x: 0, y: 0), fold, beak), with: .color(tint))
-        let underside = triangle(tail, beak, .init(x: 23, y: 24))
-        context.fill(underside, with: .color(tint))
-        context.fill(underside, with: .color(.black.opacity(0.22)))
+        context.setFillColor(tint)
+        context.addPath(triangle(tail, fold, beak).cgPath)
+        context.fillPath()
+        context.addPath(triangle(.zero, fold, beak).cgPath)
+        context.fillPath()
+        let underside = triangle(tail, beak, .init(x: 23, y: 24)).cgPath
+        context.addPath(underside)
+        context.fillPath()
+        context.setFillColor(gray: 0, alpha: 0.22)
+        context.addPath(underside)
+        context.fillPath()
     }
 }
 
-/// A small, resolution-independent landscape for workspace and empty views.
 struct FlightIllustration: View {
-    var body: some View {
-        Canvas { context, size in
-            context.scaleBy(x: size.width / 360, y: size.height / 128)
+    @Environment(\.colorScheme) private var scheme
+    private static let light = landscape(.light)
+    private static let dark = landscape(.dark)
+
+    private static func landscape(_ scheme: ColorScheme) -> Image {
+        var env = EnvironmentValues()
+        env.colorScheme = scheme
+        let ink = Theme.ink.resolve(in: env).cgColor
+        let orange = Theme.orange.resolve(in: env).cgColor
+        let background = Theme.canvas.resolve(in: env).cgColor
+        return artwork(width: 360, height: 128) { context in
             let sun = CGRect(x: 223, y: 24, width: 80, height: 80)
-            context.fill(Path(ellipseIn: sun), with: .linearGradient(
-                Gradient(colors: [Theme.orange, Theme.orange.opacity(0.58)]),
-                startPoint: .init(x: 263, y: 24), endPoint: .init(x: 263, y: 104)))
+            if let faded = orange.copy(alpha: 0.58),
+               let gradient = CGGradient(colorsSpace: nil, colors: [orange, faded] as CFArray, locations: nil) {
+                context.saveGState()
+                context.addEllipse(in: sun)
+                context.clip()
+                context.drawLinearGradient(gradient, start: .init(x: 263, y: 24), end: .init(x: 263, y: 104), options: [])
+                context.restoreGState()
+            }
+            context.setFillColor(background)
+            context.setLineWidth(0.65)
             // Offset each contour slightly so the ridgelines converge in the distance.
             for layer in 0..<3 {
                 for line in 0...9 {
@@ -147,9 +189,12 @@ struct FlightIllustration: View {
                         var base = path
                         base.addLine(to: .init(x: 360, y: 150))
                         base.addLine(to: .init(x: 0, y: 150))
-                        context.fill(base, with: .color(Theme.canvas))
+                        context.addPath(base.cgPath)
+                        context.fillPath()
                     }
-                    context.stroke(path, with: .color(Theme.ink.opacity(0.18 + Double(layer) * 0.08)), lineWidth: 0.65)
+                    context.setStrokeColor(ink.copy(alpha: 0.18 + CGFloat(layer) * 0.08) ?? ink)
+                    context.addPath(path.cgPath)
+                    context.strokePath()
                 }
             }
             let birds: [(CGFloat, CGFloat, CGFloat, Double)] = [
@@ -159,21 +204,26 @@ struct FlightIllustration: View {
                 (248, 44, 16, 15), (278, 17, 8, -4), (310, 34, 6, 15)
             ]
             for (x, y, width, angle) in birds {
-                var bird = context
-                bird.translateBy(x: x, y: y)
-                bird.rotate(by: .degrees(angle))
-                bird.scaleBy(x: width / 40, y: width / 40)
-                SwiftMark.draw(&bird, tint: Theme.ink)
+                context.saveGState()
+                context.translateBy(x: x, y: y)
+                context.rotate(by: CGFloat(angle) * .pi / 180)
+                context.scaleBy(x: width / 40, y: width / 40)
+                SwiftMark.draw(context, tint: ink)
+                context.restoreGState()
             }
         }
-        .aspectRatio(360/128, contentMode: .fit)
-        .mask {
-            LinearGradient(colors: [.clear, .black, .black, .black, .clear], startPoint: .leading, endPoint: .trailing)
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)],
-                                     startPoint: .top, endPoint: .bottom))
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    }
+
+    var body: some View {
+        (scheme == .dark ? Self.dark : Self.light)
+            .resizable().scaledToFit()
+            .mask {
+                LinearGradient(colors: [.clear, .black, .black, .black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
