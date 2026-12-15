@@ -11,18 +11,27 @@ app="$dist/boid.app"
 
 cd "$root/App"
 archs=(--arch arm64 --arch x86_64)
-swift build -c release "${archs[@]}" --product BoidApp
-bin="$(swift build -c release "${archs[@]}" --show-bin-path)"
+# Xcode 26's multi-architecture build drops SwiftTerm's build-tool plugin.
+# Build each slice separately. Some SwiftPM versions reuse the output path.
+slices="$(mktemp -d)"
+trap 'rm -rf "$slices"' EXIT
+for arch in arm64 x86_64; do
+  swift build -c release --arch "$arch" --product BoidApp
+  bin="$(swift build -c release --arch "$arch" --show-bin-path)"
+  cp "$bin/BoidApp" "$slices/$arch"
+done
 
 rm -rf "$dist" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
-cp "$bin/BoidApp" "$app/Contents/MacOS/boid"
+lipo -create "$slices/arm64" "$slices/x86_64" -output "$app/Contents/MacOS/boid"
 # boidctl rides along: bots call it to open sessions.
 (cd "$root" && swift build -c release "${archs[@]}" --product boidctl)
 cp "$(cd "$root" && swift build -c release "${archs[@]}" --show-bin-path)/boidctl" "$app/Contents/MacOS/boidctl"
 # fakeagent powers demo mode (`boid.app/Contents/MacOS/boid --demo`): fake claude/codex/agy.
 (cd "$root" && swift build -c release "${archs[@]}" --product fakeagent)
 cp "$(cd "$root" && swift build -c release "${archs[@]}" --show-bin-path)/fakeagent" "$app/Contents/MacOS/fakeagent"
-ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+# Preserve the original universal framework, including Sparkle's helper tools.
+ditto "$root/App/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" \
+  "$app/Contents/Frameworks/Sparkle.framework"
 # Resource bundles produced by SwiftPM, if any.
 for bundle in "$bin"/*.bundle; do
   [ -e "$bundle" ] && ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
@@ -40,7 +49,10 @@ plutil -lint "$app/Contents/Info.plist"
 # Ad-hoc signature (no Apple Developer ID). Sparkle verifies updates with EdDSA.
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
-lipo -info "$app/Contents/MacOS/boid"
+for binary in "$app/Contents/MacOS/"* "$app/Contents/Frameworks/Sparkle.framework/Sparkle"; do
+  lipo -verify_arch arm64 x86_64 "$binary"
+  lipo -info "$binary"
+done
 
 # Download: a .dmg with an Applications shortcut.
 staging="$dist/dmg"
