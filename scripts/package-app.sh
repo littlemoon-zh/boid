@@ -50,7 +50,8 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 for binary in "$app/Contents/MacOS/"* "$app/Contents/Frameworks/Sparkle.framework/Sparkle"; do
-  lipo -verify_arch arm64 x86_64 "$binary"
+  lipo "$binary" -verify_arch arm64
+  lipo "$binary" -verify_arch x86_64
   lipo -info "$binary"
 done
 
