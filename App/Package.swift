@@ -28,5 +28,9 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
         ),
+        .testTarget(name: "BoidAppTests", dependencies: [
+            "BoidApp",
+            .product(name: "BoidCore", package: "boid"),
+        ]),
     ]
 )

@@ -159,10 +159,22 @@ struct ContentView: View {
     }
 }
 
-/// Preserve native window dragging even in the parts of the header below the title bar.
+/// The custom headers extend below the hidden title bar. Only their background
+/// receives these clicks, so buttons and split view dividers keep their own behavior.
 struct WindowDragArea: NSViewRepresentable {
     final class DragView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                guard !window.styleMask.contains(.fullScreen) else { return }
+                window.performZoom(nil)
+            } else {
+                window.performDrag(with: event)
+            }
+        }
     }
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}

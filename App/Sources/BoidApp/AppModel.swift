@@ -19,15 +19,22 @@ final class SessionDraft: Identifiable {
     let source: Session?
     let canIsolate: Bool
     var options: NewSession
-    private var previousChoices: [AgentKind: (model: String?, effort: Effort?)] = [:]
+    private let preferences: SessionModelPreferences
+    private var previousChoices: [AgentKind: SessionModelPreferences.Choice] = [:]
     var sending = false
     var error: String?
 
-    init(project: Project, source: Session? = nil, context: String = "") {
+    init(project: Project, preferences: SessionModelPreferences, source: Session? = nil, context: String = "") {
         self.project = project
+        self.preferences = preferences
         self.source = source
         canIsolate = source == nil && GitWorktree.isRepository(project.path)
         var options = NewSession.defaults(for: project, prompt: context)
+        // A pinned project model wins. An effort alone is a fallback for first use.
+        if options.model == nil, let saved = preferences.choice(for: options.agent) {
+            options.model = saved.model
+            options.effort = saved.effort
+        }
         if let source {
             options.handoffFrom = source.id
             options.isolation = .folder
@@ -38,12 +45,17 @@ final class SessionDraft: Identifiable {
 
     func switchAgent(to agent: AgentKind) {
         guard options.agent != agent else { return }
-        previousChoices[options.agent] = (options.model, options.effort)
+        previousChoices[options.agent] = .init(model: options.model, effort: options.effort)
         options.setAgent(agent)
-        if let saved = previousChoices[agent] {
-            options.model = saved.model
-            options.effort = saved.effort
-        }
+        let saved = previousChoices[agent] ?? preferences.choice(for: agent)
+        options.model = saved?.model
+        options.effort = saved?.effort
+    }
+
+    func chooseModel(_ model: String?, effort: Effort?) {
+        options.model = model
+        options.effort = effort
+        preferences.remember(model, effort: effort, for: options.agent)
     }
 
     var empty: Bool { options.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -68,6 +80,8 @@ struct TranscriptItem: Identifiable, Equatable {
 @Observable
 final class AppModel {
     let models = ModelLibrary()
+    private let modelPreferences: SessionModelPreferences
+    private var seededModelPreferences = false
     var projects: [Project] = []
     var sessions: [Session] = [] {
         didSet { sessionByID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) }) }
@@ -114,6 +128,7 @@ final class AppModel {
     init() {
         let isDemo = DemoMode.isRequested()
         self.isDemo = isDemo
+        modelPreferences = SessionModelPreferences(demo: isDemo)
         let paths = isDemo ? DemoMode.makePaths() : BoidPaths.default()
         self.paths = paths
         do {
@@ -250,6 +265,10 @@ final class AppModel {
         do {
             projects = try await store.projects()
             let latest = try await store.sessions()
+            if !seededModelPreferences {
+                modelPreferences.seed(from: latest)
+                seededModelPreferences = true
+            }
             if latest != sessions { sessions = latest }
             bots = try await store.bots()
             accounts = try await store.accounts()
@@ -355,7 +374,8 @@ final class AppModel {
 
     func startHandoff(_ session: Session) {
         guard let project = project(session.projectID) else { return }
-        let draft = SessionDraft(project: project, source: session, context: handoffContext(session))
+        let draft = SessionDraft(project: project, preferences: modelPreferences, source: session,
+                                 context: handoffContext(session))
         drafts.insert(draft, at: 0)
         select(.draft(draft.id))
     }
@@ -365,7 +385,7 @@ final class AppModel {
             choosingProject = true
             return
         }
-        let draft = SessionDraft(project: project)
+        let draft = SessionDraft(project: project, preferences: modelPreferences)
         drafts.insert(draft, at: 0)
         select(.draft(draft.id))
     }
@@ -436,6 +456,7 @@ final class AppModel {
         guard let store else { return }
         do {
             try await store.setModel(session.id, model: model, effort: effort)
+            modelPreferences.remember(model, effort: effort, for: session.agent)
             await refresh()
         } catch {
             errorMessage = "\(error)"

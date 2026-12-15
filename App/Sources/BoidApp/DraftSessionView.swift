@@ -81,10 +81,7 @@ struct DraftSessionView: View {
         AgentComposer(agent: options.agent, model: options.model, effort: options.effort,
                       permission: options.permission, text: $draft.options.prompt, canSend: canSend,
                       busy: draft.sending, setMode: { draft.options.permission = $0 },
-                      configure: { id, effort in
-                          draft.options.model = id
-                          draft.options.effort = effort
-                      }, send: send)
+                      configure: draft.chooseModel, send: send)
     }
 
     private var controls: some View {
