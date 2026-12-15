@@ -18,7 +18,10 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26  # SwiftTerm requires Swift 6.2 or later.
+    runs-on: macos-15
+    env:
+      # SwiftTerm needs Swift 6.2. The default Xcode on this image ships 6.1.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Version
