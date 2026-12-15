@@ -35,6 +35,15 @@ enum Scenario: String, CaseIterable {
     case run         // runs FAKEAGENT_RUN, then answers with its output
 }
 
+// Do not leave a simulated long-running task alive after its app exits.
+func waitForStop() {
+    let parent = getppid()
+    for _ in 0..<600 {
+        if parent == 1 || getppid() != parent { return }
+        Thread.sleep(forTimeInterval: 1)
+    }
+}
+
 let env = ProcessInfo.processInfo.environment
 let args = Array(CommandLine.arguments.dropFirst())
 
@@ -163,6 +172,22 @@ let resetEpoch = Int(Date().timeIntervalSince1970) + 3600
     }
     emit(["type": "system", "subtype": "init", "cwd": cwd, "session_id": sessionID,
           "tools": ["Bash", "Read", "Edit"], "model": model, "permissionMode": value(after: "--permission-mode") ?? "default"])
+    // A scripted exchange for the app's local demo, using the real worker event path.
+    if env["FAKEAGENT_DEMO"] == "1" && env["BOID_BOT_ID"] != nil {
+        let response: String?
+        if prompt == "Keep an eye on the release notes for me." {
+            response = "I’ll let you know when the release notes are ready."
+        } else if prompt.hasPrefix("[boid event]"), prompt.contains("Write release notes") {
+            response = "Codex finished the release notes. Open the session to review them or hand them off to another agent."
+        } else {
+            response = nil
+        }
+        if let response {
+            assistant(["type": "text", "text": response])
+            result(response, isError: false, subtype: "success")
+            return
+        }
+    }
     switch scenario {
     case .error:
         result("Fake failure: the model returned an error.", isError: true, subtype: "error_during_execution")
@@ -171,7 +196,7 @@ let resetEpoch = Int(Date().timeIntervalSince1970) + 3600
         result("Claude AI usage limit reached|\(resetEpoch)", isError: true, subtype: "error_during_execution")
         return
     case .hang:
-        Thread.sleep(forTimeInterval: 600)
+        waitForStop()
         return
     case .run:
         assistant(["type": "tool_use", "id": "toolu_run", "name": "Bash", "input": ["command": env["FAKEAGENT_RUN"] ?? ""]])
@@ -200,7 +225,7 @@ let resetEpoch = Int(Date().timeIntervalSince1970) + 3600
         emit(["type": "turn.failed", "error": ["message": "You've hit your usage limit. Try again later."]])
         return
     case .hang:
-        Thread.sleep(forTimeInterval: 600)
+        waitForStop()
         return
     case .run:
         answer = runHook()
@@ -256,7 +281,7 @@ let resetEpoch = Int(Date().timeIntervalSince1970) + 3600
         result(status: "ERROR", response: "", error: "RESOURCE_EXHAUSTED: quota exceeded for this account.")
         return
     case .hang:
-        Thread.sleep(forTimeInterval: 600)
+        waitForStop()
         return
     case .run:
         answer = runHook()

@@ -4,11 +4,50 @@ public struct TokenUsage: Codable, Sendable, Equatable {
     public var inputTokens: Int?
     public var outputTokens: Int?
     public var costUSD: Double?
+    // Input includes reads and writes. Reasoning is already part of output.
+    // Optional fields keep pre-metering events decodable without inventing a cache miss.
+    public var cachedInputTokens: Int?
+    public var cacheWriteInputTokens: Int?
+    public var longCacheWriteTokens: Int?
+    public var reasoningOutputTokens: Int?
+    public var serviceTier: String?
 
-    public init(inputTokens: Int? = nil, outputTokens: Int? = nil, costUSD: Double? = nil) {
+    public init(inputTokens: Int? = nil, outputTokens: Int? = nil, costUSD: Double? = nil,
+                cachedInputTokens: Int? = nil, cacheWriteInputTokens: Int? = nil,
+                longCacheWriteTokens: Int? = nil, reasoningOutputTokens: Int? = nil, serviceTier: String? = nil) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.costUSD = costUSD
+        self.cachedInputTokens = cachedInputTokens
+        self.cacheWriteInputTokens = cacheWriteInputTokens
+        self.longCacheWriteTokens = longCacheWriteTokens
+        self.reasoningOutputTokens = reasoningOutputTokens
+        self.serviceTier = serviceTier
+    }
+
+    static func codex(_ data: [String: Any]) -> Self {
+        let details = data["input_tokens_details"] as? [String: Any]
+        let writes = JSONLine.int(data["cache_write_input_tokens"] ?? details?["cache_write_tokens"])
+        return Self(inputTokens: JSONLine.int(data["input_tokens"]),
+                    outputTokens: JSONLine.int(data["output_tokens"]),
+                    cachedInputTokens: JSONLine.int(data["cached_input_tokens"] ?? details?["cached_tokens"]),
+                    cacheWriteInputTokens: writes,
+                    longCacheWriteTokens: (data["prompt_cache_retention"] as? String) == "12h" ? writes : nil,
+                    reasoningOutputTokens: JSONLine.int(data["reasoning_output_tokens"]),
+                    serviceTier: data["service_tier"] as? String)
+    }
+
+    static func claude(_ data: [String: Any], cost: Double?) -> Self {
+        let reads = JSONLine.int(data["cache_read_input_tokens"])
+        let split = data["cache_creation"] as? [String: Any]
+        let hour = JSONLine.int(split?["ephemeral_1h_input_tokens"])
+        let short = JSONLine.int(split?["ephemeral_5m_input_tokens"])
+        let writes = JSONLine.int(data["cache_creation_input_tokens"])
+            ?? (split == nil ? nil : (short ?? 0) + (hour ?? 0))
+        // Anthropic reports the uncached portion separately from both cache buckets.
+        let input = JSONLine.int(data["input_tokens"]).map { $0 + (reads ?? 0) + (writes ?? 0) }
+        return Self(inputTokens: input, outputTokens: JSONLine.int(data["output_tokens"]), costUSD: cost,
+                    cachedInputTokens: reads, cacheWriteInputTokens: writes, longCacheWriteTokens: hour)
     }
 }
 

@@ -21,9 +21,9 @@ usage:
 
   boidctl project add <folder> [--name N] [--agent A] [--model M] [--effort E] [--isolation folder|worktree]
   boidctl projects
-  boidctl session new --project <name|id|path> [--agent A] [--model M] [--effort E] [--title T] [--by BOT] "<prompt>"
+  boidctl session new --project <name|id|path> [--agent A] [--model M] [--effort E] [--isolation folder|worktree] [--title T] [--by BOT] "<prompt>"
   boidctl sessions [--project <name>]
-  boidctl bot add <name> [--agent A] [--model M] [--proactivity report|suggest|act] [--projects p1,p2]
+  boidctl bot add <name> [--agent A] [--model M] [--effort E] [--proactivity report|suggest|act] [--projects p1,p2]
   boidctl bots
 
 `session new` only queues the session; the boid app starts it within a few seconds.
@@ -63,7 +63,7 @@ func parseOptions(_ args: ArraySlice<String>) -> (positional: [String], options:
 
 func effortValue(_ name: String) -> Effort {
     guard let effort = Effort(rawValue: name.lowercased()) else {
-        fail("unknown effort '\(name)'. Use low, medium, high, xhigh or max.")
+        fail("unknown effort '\(name)'. Use low, medium, high, xhigh, max or ultra.")
     }
     return effort
 }
@@ -121,7 +121,7 @@ case "events":
 case "run", "send":
     let paths = BoidPaths.default()
     let store = try paths.openStore()
-    let manager = SessionManager(store: store) { _, output in
+    let manager = SessionManager(store: store, paths: paths) { _, output in
         switch output {
         case .event(let event): print(describe(event))
         case .exited(let status, let stderr):
@@ -196,8 +196,15 @@ case "session":
     var draft = NewSession.defaults(for: project, prompt: positional[1], title: options["title"], startedBy: startedBy)
     if let agent = options["agent"] { draft.setAgent(agentKind(agent)) }
     if let model = options["model"] { draft.model = model }
-    if let effort = options["effort"] { draft.effort = effortValue(effort).clamped(to: draft.agent) }
-    let manager = SessionManager(store: store)
+    if let effort = options["effort"] { draft.effort = effortValue(effort).clamped(to: draft.agent, model: draft.model) }
+    if let isolation = options["isolation"] {
+        guard let choice = Isolation(rawValue: isolation) else { fail("expected --isolation folder|worktree") }
+        if startedBy != Address.you && project.defaultIsolation == .worktree && choice == .folder {
+            fail("a bot cannot override this project's worktree isolation")
+        }
+        draft.isolation = choice
+    }
+    let manager = SessionManager(store: store, paths: paths)
     let session = try await manager.open(draft, worktreesDir: paths.worktreesDir, queue: true)
     print("queued \(session.id) · \(project.name) · \(session.agent.displayName)"
         + (session.model.map { " \($0)" } ?? "") + (session.effort.map { " · \($0.rawValue)" } ?? ""))
@@ -225,7 +232,7 @@ case "bot":
     }
     let bot = try await store.addBot(Bot(
         name: positional[1], agent: options["agent"].map(agentKind) ?? .claudeCode, model: options["model"],
-        proactivity: options["proactivity"].map { Proactivity(rawValue: $0) ?? .suggest } ?? .suggest,
+        effort: options["effort"].map(effortValue), proactivity: options["proactivity"].map { Proactivity(rawValue: $0) ?? .suggest } ?? .suggest,
         projectIDs: projectIDs))
     print("bot \(bot.name) · \(bot.id)")
 

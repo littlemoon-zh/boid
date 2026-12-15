@@ -123,6 +123,24 @@ public actor BoidStore {
             .map(Self.session(from:))
     }
 
+    /// A handoff keeps related conversations discoverable without copying CLI ids.
+    public func taskGroup(for sessionID: String) throws -> String {
+        try db.transaction {
+            guard let source = try session(id: sessionID) else { throw StoreError.notFound(sessionID) }
+            if let id = source.goalID { return id }
+            let goal = try createGoal(title: source.title)
+            try db.run("UPDATE sessions SET goal_id = ? WHERE id = ?", [.text(goal.id), .text(sessionID)])
+            return goal.id
+        }
+    }
+
+    /// Only the process that removed the pending prompt may start it.
+    func claimQueued(_ id: String) throws -> Bool {
+        try db.run("UPDATE sessions SET pending_prompt = NULL WHERE id = ? AND status = 'pending' AND pending_prompt IS NOT NULL",
+                   [.text(id)])
+        return db.changes == 1
+    }
+
     public func clearPendingPrompt(_ id: String) throws {
         try db.run("UPDATE sessions SET pending_prompt = NULL WHERE id = ?", [.text(id)])
     }
@@ -132,6 +150,14 @@ public actor BoidStore {
         try db.run("UPDATE sessions SET model = ?, effort = ?, updated_at = ? WHERE id = ?",
                    [.optional(model), .optional(effort?.rawValue), .date(Date()), .text(id)])
         if db.changes == 0 { throw StoreError.notFound(id) }
+    }
+
+    /// Only this session changes. A later resume reads the new mode without
+    /// changing its CLI ID, history or project defaults.
+    public func setPermission(_ id: String, permission: PermissionLevel) throws {
+        guard let session = try session(id: id) else { throw StoreError.notFound(id) }
+        try db.run("UPDATE sessions SET permission = ? WHERE id = ?",
+                   [.text(permission.supported(by: session.agent).rawValue), .text(id)])
     }
 
     public func setWorkdir(_ id: String, workdir: String, branch: String?) throws {
@@ -211,13 +237,13 @@ public actor BoidStore {
     public func addBot(_ bot: Bot) throws -> Bot {
         try db.run(
             """
-            INSERT INTO bots (id, name, agent, model, proactivity, always_on, project_ids, soul, session_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO bots (id, name, agent, model, proactivity, always_on, project_ids, soul, session_id, created_at, effort)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [.text(bot.id), .text(bot.name), .text(bot.agent.rawValue), .optional(bot.model),
              .text(bot.proactivity.rawValue), .integer(bot.alwaysOn ? 1 : 0),
              .text(bot.projectIDs.joined(separator: ",")), .text(bot.soul), .optional(bot.sessionID),
-             .date(bot.createdAt)]
+             .date(bot.createdAt), .optional(bot.effort?.rawValue)]
         )
         return bot
     }
@@ -234,11 +260,11 @@ public actor BoidStore {
         try db.run(
             """
             UPDATE bots SET name = ?, agent = ?, model = ?, proactivity = ?, always_on = ?, project_ids = ?,
-                            soul = ?, session_id = ? WHERE id = ?
+                            soul = ?, session_id = ?, effort = ? WHERE id = ?
             """,
             [.text(bot.name), .text(bot.agent.rawValue), .optional(bot.model), .text(bot.proactivity.rawValue),
              .integer(bot.alwaysOn ? 1 : 0), .text(bot.projectIDs.joined(separator: ",")), .text(bot.soul),
-             .optional(bot.sessionID), .text(bot.id)]
+             .optional(bot.sessionID), .optional(bot.effort?.rawValue), .text(bot.id)]
         )
         if db.changes == 0 { throw StoreError.notFound(bot.id) }
     }
@@ -465,6 +491,7 @@ public actor BoidStore {
             name: row.string("name") ?? "",
             agent: AgentKind(rawValue: row.string("agent") ?? "") ?? .claudeCode,
             model: row.string("model"),
+            effort: row.string("effort").flatMap(Effort.init(rawValue:)),
             proactivity: Proactivity(rawValue: row.string("proactivity") ?? "") ?? .suggest,
             alwaysOn: (row.int("always_on") ?? 1) != 0,
             projectIDs: (row.string("project_ids") ?? "").split(separator: ",").map(String.init),

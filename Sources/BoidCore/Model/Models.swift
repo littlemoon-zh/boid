@@ -234,21 +234,21 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
 
 /// How hard the model thinks. Each CLI supports a subset; see `supported(by:)`.
 public enum Effort: String, Codable, Sendable, CaseIterable, Identifiable {
-    case low, medium, high, xhigh, max
+    case low, medium, high, xhigh, max, ultra
 
     public var id: String { rawValue }
 
     /// Levels the picker offers for an agent. Codex levels also depend on the model.
-    public static func supported(by agent: AgentKind) -> [Effort] {
+    public static func supported(by agent: AgentKind, model: String? = nil) -> [Effort] {
         switch agent {
-        case .claudeCode, .antigravity: return allCases
-        case .codex: return [.low, .medium, .high, .xhigh]
+        case .claudeCode, .antigravity: return [.low, .medium, .high, .xhigh, .max]
+        case .codex: return model == nil ? [.low, .medium, .high, .xhigh] : allCases
         }
     }
 
     /// The closest level `agent` supports.
-    public func clamped(to agent: AgentKind) -> Effort {
-        let levels = Effort.supported(by: agent)
+    public func clamped(to agent: AgentKind, model: String? = nil) -> Effort {
+        let levels = Effort.supported(by: agent, model: model)
         if levels.contains(self) { return self }
         return levels.last { $0.rank <= rank } ?? levels.first ?? .medium
     }
@@ -259,10 +259,19 @@ public enum Effort: String, Codable, Sendable, CaseIterable, Identifiable {
 /// What a session may touch.
 public enum PermissionLevel: String, Codable, Sendable, CaseIterable, Identifiable {
     case readOnly = "read_only"
+    case manual
     case edit
     case full
 
     public var id: String { rawValue }
+
+    public static func choices(for agent: AgentKind) -> [Self] {
+        agent == .claudeCode ? allCases : [.readOnly, .edit, .full]
+    }
+
+    public func supported(by agent: AgentKind) -> Self {
+        Self.choices(for: agent).contains(self) ? self : .readOnly
+    }
 }
 
 /// Where a session works: the project folder itself, or its own git worktree.
@@ -320,6 +329,7 @@ public struct Bot: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var name: String
     public var agent: AgentKind
     public var model: String?
+    public var effort: Effort?
     public var proactivity: Proactivity
     public var alwaysOn: Bool
     /// Projects it may open sessions in. Empty means none.
@@ -331,12 +341,13 @@ public struct Bot: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var createdAt: Date
 
     public init(id: String = UUID().uuidString, name: String, agent: AgentKind = .claudeCode, model: String? = nil,
-                proactivity: Proactivity = .suggest, alwaysOn: Bool = true, projectIDs: [String] = [],
+                effort: Effort? = nil, proactivity: Proactivity = .suggest, alwaysOn: Bool = true, projectIDs: [String] = [],
                 soul: String = "", sessionID: String? = nil, createdAt: Date = Date()) {
         self.id = id
         self.name = name
         self.agent = agent
         self.model = model
+        self.effort = effort?.clamped(to: agent, model: model)
         self.proactivity = proactivity
         self.alwaysOn = alwaysOn
         self.projectIDs = projectIDs

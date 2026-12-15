@@ -28,7 +28,8 @@ final class ParserTests: XCTestCase {
             .toolUse(name: "file_change", detail: "README.md"),
             .text("Updated the README."),
             .completed(result: "Updated the README.", isError: false,
-                       usage: TokenUsage(inputTokens: 24763, outputTokens: 122)),
+                       usage: TokenUsage(inputTokens: 24763, outputTokens: 122,
+                                         cachedInputTokens: 24448, reasoningOutputTokens: 64)),
         ])
     }
 

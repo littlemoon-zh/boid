@@ -11,6 +11,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: ".."),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.4"),
     ],
     targets: [
@@ -18,8 +19,10 @@ let package = Package(
             name: "BoidApp",
             dependencies: [
                 .product(name: "BoidCore", package: "boid"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
+            resources: [.process("Logos")],
             linkerSettings: [
                 // Find Sparkle.framework inside boid.app/Contents/Frameworks.
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),

@@ -18,7 +18,12 @@ public actor BotEngine {
     private let boidctl: String
 
     /// Prompts waiting while the bot is busy, per bot.
-    private var queue: [String: [String]] = [:]
+    private struct Delivery {
+        let prompt: String
+        let sourceID: String?
+    }
+    private var queue: [String: [Delivery]] = [:]
+    private var sourceByBot: [String: String] = [:]
     /// The last event id seen before the current run, per bot, to collect its answer.
     private var runStart: [String: Int64] = [:]
     /// Bots whose next run is being set up (not started yet).
@@ -69,7 +74,7 @@ public actor BotEngine {
         guard !trimmed.isEmpty, let bot = try await store.bot(id: botID) else { return }
         try await store.send(from: Address.human, to: bot.address, kind: .chat, body: trimmed)
         changesContinuation.yield(botID)
-        try await deliver(trimmed, to: bot)
+        try await deliver(Delivery(prompt: trimmed, sourceID: nil), to: bot)
     }
 
     /// True while the bot owes an answer: from a message (or event) until its
@@ -84,7 +89,7 @@ public actor BotEngine {
 
     // MARK: Delivery
 
-    private func deliver(_ prompt: String, to bot: Bot) async throws {
+    private func deliver(_ prompt: Delivery, to bot: Bot) async throws {
         // Busy (answer not posted yet, or the CLI still exiting): wait in line.
         if isBusy(bot.id) {
             queue[bot.id, default: []].append(prompt)
@@ -100,7 +105,7 @@ public actor BotEngine {
     }
 
     /// Starts one run of the bot's conversation.
-    private func run(_ prompt: String, for bot: Bot) async throws {
+    private func run(_ delivery: Delivery, for bot: Bot) async throws {
         preparing.insert(bot.id)
         defer { preparing.remove(bot.id) }
         var bot = bot
@@ -113,20 +118,21 @@ public actor BotEngine {
         let session: Session
         if let id = bot.sessionID, let existing = try await store.session(id: id), existing.agent == bot.agent {
             session = existing
-            if existing.model != bot.model {
-                try await store.setModel(existing.id, model: bot.model, effort: existing.effort)
+            if existing.model != bot.model || existing.effort != bot.effort {
+                try await store.setModel(existing.id, model: bot.model, effort: bot.effort)
             }
         } else {
             // First message, or the bot switched CLI: start a fresh conversation.
             session = try await store.createSession(goalID: nil, title: bot.name, agent: bot.agent, workdir: workdir,
-                                                    model: bot.model, permission: .full, startedBy: bot.id,
+                                                    model: bot.model, effort: bot.effort, permission: .full, startedBy: bot.id,
                                                     kind: .bot)
             bot.sessionID = session.id
             try await store.updateBot(bot)
         }
+        sourceByBot[bot.id] = delivery.sourceID
         runStart[bot.id] = try await store.events(sessionID: session.id).last?.id ?? 0
         do {
-            try await manager.start(sessionID: session.id, prompt: prompt)
+            try await manager.start(sessionID: session.id, prompt: delivery.prompt)
         } catch {
             // A launch failure already marked the session failed, and the bot
             // posts that; anything else would otherwise leave it "Thinking…".
@@ -162,17 +168,23 @@ public actor BotEngine {
         guard previous != session.status, let botID = session.botID,
               session.status.isFinished || session.status == .waitingHuman,
               session.status != .cancelled,
-              let bot = try? await store.bot(id: botID) else { return }
-        var projectName: String?
-        if let projectID = session.projectID { projectName = try? await store.project(id: projectID)?.name }
+              let bot = try? await store.bot(id: botID),
+              let projectID = session.projectID, bot.projectIDs.contains(projectID) else { return }
+        let projectName = try? await store.project(id: projectID)?.name
         let event = BotBrief.event(for: session, projectName: projectName)
-        switch bot.proactivity {
+        switch bot.alwaysOn ? bot.proactivity : .report {
         case .report:
             _ = try? await store.send(from: bot.address, to: Address.human, kind: .done, body: event.note,
                                       sessionID: session.id)
             changesContinuation.yield(bot.id)
         case .suggest, .act:
-            try? await deliver(event.prompt, to: bot)
+            do {
+                try await deliver(Delivery(prompt: event.prompt, sourceID: session.id), to: bot)
+            } catch {
+                _ = try? await store.send(from: bot.address, to: Address.human, kind: .escalate,
+                                          body: event.note, sessionID: session.id)
+                changesContinuation.yield(bot.id)
+            }
         }
     }
 
@@ -180,17 +192,32 @@ public actor BotEngine {
         let botID = session.startedBy
         if session.status.isFinished, let start = runStart[botID] {
             runStart[botID] = nil
-            await postAnswer(of: session, botID: botID, after: start)
+            let sourceID = sourceByBot.removeValue(forKey: botID)
+            await postAnswer(of: session, botID: botID, after: start, sourceID: sourceID)
         }
         // Next queued message: only once the answer is posted and the CLI has
         // exited (a resumed run cannot start while the old process is alive).
         // The manager reports the exit too, so this runs again when it happens.
         guard runStart[botID] == nil, !preparing.contains(botID), !(queue[botID] ?? []).isEmpty else { return }
         guard !(await manager.isRunning(session.id)) else { return }
-        guard var waiting = queue[botID], !waiting.isEmpty, runStart[botID] == nil, !preparing.contains(botID),
-              let bot = try? await store.bot(id: botID) else { return }
+        guard let bot = try? await store.bot(id: botID),
+              var waiting = queue[botID], !waiting.isEmpty, runStart[botID] == nil, !preparing.contains(botID) else { return }
         let next = waiting.removeFirst()
         queue[botID] = waiting
+        if let id = next.sourceID {
+            guard let work = try? await store.session(id: id), let project = work.projectID,
+                  bot.projectIDs.contains(project) else {
+                await botSessionChanged(session)
+                return
+            }
+            if !bot.alwaysOn || bot.proactivity == .report {
+                _ = try? await store.send(from: bot.address, to: Address.human, kind: .done,
+                                          body: BotBrief.event(for: work, projectName: nil).note, sessionID: id)
+                changesContinuation.yield(botID)
+                await botSessionChanged(session)
+                return
+            }
+        }
         do {
             try await run(next, for: bot)
         } catch {
@@ -200,7 +227,7 @@ public actor BotEngine {
         }
     }
 
-    private func postAnswer(of session: Session, botID: String, after start: Int64) async {
+    private func postAnswer(of session: Session, botID: String, after start: Int64, sourceID: String?) async {
         let events = (try? await store.events(sessionID: session.id, after: start)) ?? []
         var texts: [String] = []
         var failure: String?
@@ -218,7 +245,7 @@ public actor BotEngine {
         if body.isEmpty { body = result.isEmpty ? session.summary : result }
         if let bot = try? await store.bot(id: botID) {
             _ = try? await store.send(from: bot.address, to: Address.human,
-                                      kind: failure == nil ? .chat : .escalate, body: body)
+                                      kind: failure == nil ? .chat : .escalate, body: body, sessionID: sourceID)
         }
         changesContinuation.yield(botID)
     }
@@ -264,7 +291,8 @@ public enum BotBrief {
 
         ## Opening and following sessions
         Run these with your shell tool. Keep prompts self-contained: the session does not see this chat.
-        - Open: \(ctl) session new --project <name> --by \(bot.id) [--agent claude|codex|antigravity] [--model M] [--effort low|medium|high|xhigh|max] [--title T] "<prompt>"
+        - Open: \(ctl) session new --project <name> --by \(bot.id) [--agent claude|codex|antigravity] [--model M] [--effort low|medium|high|xhigh|max|ultra] [--isolation worktree] [--title T] "<prompt>"
+          When independent workers edit the same Git repository in parallel, use --isolation worktree.
           Leave out agent, model and effort to use the project's defaults. Pick a cheaper model or
           lower effort for small jobs and a higher one for hard ones.
         - List: \(ctl) sessions [--project <name>]
@@ -275,7 +303,7 @@ public enum BotBrief {
         Memory is plain Markdown under \(paths.memoryDir.path):
         - global/user.md: facts about the user. Everyone reads it. Add to it only when the user tells you something about themselves.
         - bots/\(bot.id)/MEMORY.md: your own notes. Keep it short; edit it freely.
-        - projects/<name>/PROJECT.md: facts about one project, read by sessions in that project.
+        - Project notes are supplied directly to workers by boid. Leave those files to the user.
         Never read or write another bot's folder; ask that bot instead.
 
         ## What you remember about the user

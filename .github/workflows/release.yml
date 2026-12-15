@@ -18,10 +18,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-15
-    env:
-      SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-      GH_TOKEN: ${{ github.token }}
+    runs-on: macos-26  # SwiftTerm requires Swift 6.2 or later.
     steps:
       - uses: actions/checkout@v4
       - name: Version
@@ -35,6 +32,8 @@ jobs:
       - name: Demo smoke test (real app, fake CLIs)
         run: scripts/smoke-demo.sh dist/boid.app dist/smoke
       - name: Sign update and write appcast
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
             echo "::error title=auto-update::SPARKLE_ED_PRIVATE_KEY secret is not set; without it there is no appcast and installed apps never update."
@@ -47,6 +46,8 @@ jobs:
           scripts/make-appcast.sh "$VERSION" "$BUILD" "$zip" "$signature" "$url" > dist/appcast.xml
           cat dist/appcast.xml
       - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           files=("dist/boid-$VERSION.dmg" "dist/boid-$VERSION.zip")
           [ -f dist/appcast.xml ] && files+=("dist/appcast.xml")

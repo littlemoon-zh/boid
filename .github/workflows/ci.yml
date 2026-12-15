@@ -26,7 +26,7 @@ jobs:
 
   macos:
     name: macOS (core + SwiftUI app)
-    runs-on: macos-15
+    runs-on: macos-26  # SwiftTerm requires Swift 6.2 or later.
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain

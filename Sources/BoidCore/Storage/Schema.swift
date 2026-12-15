@@ -103,6 +103,8 @@ public enum Schema {
         ALTER TABLE sessions ADD COLUMN pending_prompt TEXT;
         CREATE INDEX sessions_by_project ON sessions(project_id);
         """,
+        // v3: a bot can choose reasoning effort independently from its workers.
+        "ALTER TABLE bots ADD COLUMN effort TEXT;",
     ]
 
     public static var currentVersion: Int { migrations.count }

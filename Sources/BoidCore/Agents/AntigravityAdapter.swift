@@ -27,16 +27,21 @@ public struct AntigravityAdapter: AgentAdapter {
         if let model = request.model { args += ["--model", model] }
         if let effort = request.effort { args += ["--effort", effort.clamped(to: .antigravity).rawValue] }
         if let resume = request.resumeID { args += ["--conversation", resume] }
-        switch request.permission {
-        case .readOnly?: args += ["--mode", "plan"]
-        case .edit?: args += ["--mode", "accept-edits"]
-        case .full?: args += ["--dangerously-skip-permissions"]
-        case nil: if skipPermissions { args += ["--dangerously-skip-permissions"] }
+        if let permission = request.permission ?? (skipPermissions ? .full : nil) {
+            args += Self.modeArguments(permission)
         }
         args += ["-p", request.prompt]
         var env = request.environment
         if isolateAccountsWithHome, let account = request.account { env["HOME"] = account.configDir }
         return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
+    }
+
+    static func modeArguments(_ permission: PermissionLevel) -> [String] {
+        switch permission {
+        case .readOnly, .manual: ["--mode", "plan"]
+        case .edit: ["--mode", "accept-edits"]
+        case .full: ["--dangerously-skip-permissions"]
+        }
     }
 
     public func makeParser() -> any AgentEventParser { AntigravityParser() }
@@ -108,9 +113,22 @@ public final class AntigravityParser: AgentEventParser {
             let errorText = (json["error"] as? String)
                 ?? ((json["error"] as? [String: Any])?["message"] as? String)
             let usageJSON = json["usage"] as? [String: Any]
-            let usage = usageJSON.map {
-                TokenUsage(inputTokens: JSONLine.int($0["input_tokens"] ?? $0["inputTokens"]),
-                           outputTokens: JSONLine.int($0["output_tokens"] ?? $0["outputTokens"]))
+            let usage = usageJSON.map { data -> TokenUsage in
+                let cost = JSONLine.double(json["total_cost_usd"] ?? data["cost_usd"])
+                if data["cache_read_input_tokens"] != nil || data["cache_creation_input_tokens"] != nil {
+                    return .claude(data, cost: cost)
+                }
+                let reads = data["cached_input_tokens"] ?? data["cachedInputTokens"]
+                    ?? data["cached_content_token_count"] ?? data["cachedContentTokenCount"]
+                let thoughts = JSONLine.int(data["thoughtsTokenCount"] ?? data["thoughts_token_count"])
+                let candidates = JSONLine.int(data["candidatesTokenCount"] ?? data["candidates_token_count"])
+                return TokenUsage(inputTokens: JSONLine.int(data["input_tokens"] ?? data["inputTokens"]
+                                                            ?? data["promptTokenCount"] ?? data["prompt_token_count"]),
+                                  outputTokens: JSONLine.int(data["output_tokens"] ?? data["outputTokens"])
+                                      ?? candidates.map { $0 + (thoughts ?? 0) },
+                                  costUSD: cost, cachedInputTokens: JSONLine.int(reads),
+                                  cacheWriteInputTokens: JSONLine.int(data["cache_write_input_tokens"]),
+                                  reasoningOutputTokens: thoughts)
             }
             if status == "SUCCESS" {
                 events.append(.completed(result: response, isError: false, usage: usage))

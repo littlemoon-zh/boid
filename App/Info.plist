@@ -11,6 +11,8 @@
     </array>
     <key>CFBundleAllowMixedLocalizations</key>
     <true/>
+    <key>CFBundleIconFile</key>
+    <string>Boid.icns</string>
     <key>CFBundleExecutable</key>
     <string>boid</string>
     <key>CFBundleIdentifier</key>

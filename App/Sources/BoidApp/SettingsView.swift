@@ -2,15 +2,32 @@
 import BoidCore
 import SwiftUI
 
-/// boid > Settings… (⌘,). For now: language and updates.
+enum Appearance: String {
+    case system, light, dark
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
 struct SettingsView: View {
     @Environment(Updater.self) private var updater
     @Environment(AppModel.self) private var model
+    @AppStorage("boid.appearance") private var appearance = Appearance.system
     @AppStorage("boid.language") private var language = AppLanguage.system.rawValue
 
     var body: some View {
         Form {
             Section("General") {
+                Picker("Appearance", selection: $appearance) {
+                    Text("System Default").tag(Appearance.system)
+                    Text("Light").tag(Appearance.light)
+                    Text("Dark").tag(Appearance.dark)
+                }
+                .pickerStyle(.segmented)
                 Picker("Language", selection: $language) {
                     ForEach(AppLanguage.allCases) { option in
                         option.label.tag(option.rawValue)
@@ -60,8 +77,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 460, height: 430)
+        .tint(Theme.accent)
     }
 }
 

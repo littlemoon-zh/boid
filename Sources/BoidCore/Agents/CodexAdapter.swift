@@ -22,7 +22,7 @@ public struct CodexAdapter: AgentAdapter {
         if let sandbox = request.permission.map(Self.sandbox(for:)) ?? sandbox { args += ["--sandbox", sandbox] }
         if let model = request.model { args += ["--model", model] }
         if let effort = request.effort {
-            args += ["-c", "model_reasoning_effort=\"\(effort.clamped(to: .codex).rawValue)\""]
+            args += ["-c", "model_reasoning_effort=\"\(effort.clamped(to: .codex, model: request.model).rawValue)\""]
         }
         if let resume = request.resumeID {
             args += ["resume", resume, request.prompt]
@@ -38,7 +38,7 @@ public struct CodexAdapter: AgentAdapter {
 
     static func sandbox(for level: PermissionLevel) -> String {
         switch level {
-        case .readOnly: return "read-only"
+        case .readOnly, .manual: return "read-only"
         case .edit: return "workspace-write"
         case .full: return "danger-full-access"
         }
@@ -82,10 +82,8 @@ public final class CodexParser: AgentEventParser {
 
         case "turn.completed":
             let usageJSON = json["usage"] as? [String: Any]
-            let usage = TokenUsage(
-                inputTokens: JSONLine.int(usageJSON?["input_tokens"]),
-                outputTokens: JSONLine.int(usageJSON?["output_tokens"])
-            )
+            var usage = TokenUsage.codex(usageJSON ?? [:])
+            usage.serviceTier = usage.serviceTier ?? json["service_tier"] as? String
             return [.completed(result: lastMessage, isError: false, usage: usage)]
 
         case "turn.failed":

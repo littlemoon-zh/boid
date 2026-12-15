@@ -7,6 +7,46 @@ import Observation
 enum Selection: Hashable {
     case project(String)
     case session(String)
+    case draft(UUID)
+}
+
+/// An unsent conversation lives in the window, outside the CLI and session store.
+@MainActor
+@Observable
+final class SessionDraft: Identifiable {
+    let id = UUID()
+    let project: Project
+    let source: Session?
+    let canIsolate: Bool
+    var options: NewSession
+    private var previousChoices: [AgentKind: (model: String?, effort: Effort?)] = [:]
+    var sending = false
+    var error: String?
+
+    init(project: Project, source: Session? = nil, context: String = "") {
+        self.project = project
+        self.source = source
+        canIsolate = source == nil && GitWorktree.isRepository(project.path)
+        var options = NewSession.defaults(for: project, prompt: context)
+        if let source {
+            options.handoffFrom = source.id
+            options.isolation = .folder
+            options.permission = .readOnly
+        }
+        self.options = options
+    }
+
+    func switchAgent(to agent: AgentKind) {
+        guard options.agent != agent else { return }
+        previousChoices[options.agent] = (options.model, options.effort)
+        options.setAgent(agent)
+        if let saved = previousChoices[agent] {
+            options.model = saved.model
+            options.effort = saved.effort
+        }
+    }
+
+    var empty: Bool { options.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 /// One line of a session's transcript: a message sent to it, or something it did.
@@ -27,16 +67,36 @@ struct TranscriptItem: Identifiable, Equatable {
 @MainActor
 @Observable
 final class AppModel {
+    let models = ModelLibrary()
     var projects: [Project] = []
-    var sessions: [Session] = []
+    var sessions: [Session] = [] {
+        didSet { sessionByID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) }) }
+    }
+    private(set) var sessionByID: [String: Session] = [:]
     var bots: [Bot] = []
     var accounts: [Account] = []
     var selection: Selection?
     var transcript: [TranscriptItem] = []
     var showBots = false
-    /// Set to show the New Session sheet for a project.
-    var newSessionProject: Project?
+    var drafts: [SessionDraft] = []
+    var choosingProject = false
+    var selectedDraft: SessionDraft? {
+        guard case .draft(let id) = selection else { return nil }
+        return drafts.first { $0.id == id }
+    }
+    var memoryEditor: MemoryEntry?
+    var terminals: [TerminalKey: NativeTerminal] = [:]
+    var sessionDrafts: [String: String] = [:]
+    var botDrafts: [String: String] = [:]
+    var botFilterID: String?
+    var unread: [String: Int] = [:]
+    var installedAgents: Set<AgentKind>?
+    var sending: Set<String> = []
+    var sendingToBots: Set<String> = []
+    var renameTarget: Session?
+    var renameText = ""
     var showNewBot = false
+    var editingBot: Bot?
     var selectedBotID: String?
     var botChat: [MailMessage] = []
     var busyBots: Set<String> = []
@@ -58,7 +118,7 @@ final class AppModel {
         self.paths = paths
         do {
             let store = try paths.openStore()
-            let manager = SessionManager(store: store)
+            let manager = SessionManager(store: store, paths: paths)
             self.store = store
             self.manager = manager
             self.engine = BotEngine(store: store, manager: manager, paths: paths, boidctl: Self.boidctlPath())
@@ -68,6 +128,16 @@ final class AppModel {
             self.engine = nil
             self.errorMessage = String(localized: "Could not open the database: \(String(describing: error))")
         }
+        tasks.append(Task { [weak self] in
+            let installed = await Task.detached {
+                let directories = (ShellEnvironment.current["PATH"] ?? "").split(separator: ":")
+                return Set(AgentKind.allCases.filter { agent in
+                    let binary = agent == .antigravity ? "agy" : agent.rawValue
+                    return directories.contains { FileManager.default.isExecutableFile(atPath: String($0) + "/" + binary) }
+                })
+            }.value
+            self?.installedAgents = isDemo ? Set(AgentKind.allCases) : installed
+        })
         if isDemo { tasks.append(Task { [weak self] in await self?.startDemo() }) }
         tasks.append(Task { [weak self] in await self?.observeSessions() })
         tasks.append(Task { [weak self] in await self?.observeBots() })
@@ -106,6 +176,10 @@ final class AppModel {
 
     // MARK: Derived
 
+    func runStartedAt(_ sessionID: String) async -> Date? {
+        await manager?.runStartedAt(sessionID)
+    }
+
     func sessions(in projectID: String) -> [Session] {
         sessions.filter { $0.projectID == projectID }
     }
@@ -127,13 +201,14 @@ final class AppModel {
 
     var selectedSession: Session? {
         guard case .session(let id) = selection else { return nil }
-        return sessions.first { $0.id == id }
+        return sessionByID[id]
     }
 
     var selectedProject: Project? {
         switch selection {
         case .project(let id): return project(id)
         case .session: return project(selectedSession?.projectID)
+        case .draft: return project(selectedDraft?.project.id)
         case nil: return nil
         }
     }
@@ -145,6 +220,7 @@ final class AppModel {
     private func observeSessions() async {
         await engine?.start()
         await refresh()
+        await refreshUnread()
         guard let manager else { return }
         for await sessionID in manager.changes {
             await refresh()
@@ -157,6 +233,7 @@ final class AppModel {
         for await botID in engine.changes {
             if botID == selectedBot?.id { await loadBotChat() }
             await refreshBusy()
+            await refreshUnread()
         }
     }
 
@@ -172,7 +249,8 @@ final class AppModel {
         guard let store else { return }
         do {
             projects = try await store.projects()
-            sessions = try await store.sessions()
+            let latest = try await store.sessions()
+            if latest != sessions { sessions = latest }
             bots = try await store.bots()
             accounts = try await store.accounts()
         } catch {
@@ -197,6 +275,11 @@ final class AppModel {
     }
 
     func select(_ selection: Selection?) {
+        if selection != nil { botFilterID = nil }
+        guard self.selection != selection else { return }
+        if let previous = selectedDraft, previous.empty, !previous.sending {
+            drafts.removeAll { $0.id == previous.id }
+        }
         self.selection = selection
         transcript = []
         Task { await loadTranscript() }
@@ -216,7 +299,17 @@ final class AppModel {
             default: return TranscriptItem(id: "e\(stored.id)", date: stored.createdAt, kind: .event(stored.event), text: text)
             }
         }
+        guard selection == .session(id), !Task.isCancelled else { return }
         transcript = items.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+    }
+
+    func usageReport(for session: Session) async -> SessionUsage? {
+        guard let store, let events = try? await store.events(sessionID: session.id) else { return nil }
+        let directory = accounts.first { $0.id == session.accountID }?.configDir
+        let demo = isDemo
+        return await Task.detached(priority: .utility) {
+            SessionUsage.read(agent: session.agent, events: events, configDir: directory, demo: demo)
+        }.value
     }
 
     // MARK: Projects
@@ -244,42 +337,98 @@ final class AppModel {
 
     func removeProject(_ id: String) async {
         try? await store?.removeProject(id)
-        if selection == .project(id) { selection = nil }
+        if selection == .project(id) || selectedDraft?.project.id == id { select(nil) }
+        drafts.removeAll { $0.project.id == id }
         await refresh()
     }
 
     // MARK: Sessions
 
-    func open(_ draft: NewSession) async {
-        guard let manager else { return }
+    private func handoffContext(_ source: Session) -> String {
+        let task = transcript.first { if case .prompt = $0.kind { return true }; return false }?.text ?? source.title
+        let answer = transcript.reversed().compactMap { item -> String? in
+            if case .event(.text(let text)) = item.kind { return text }
+            return nil
+        }.first ?? source.summary
+        return String(localized: "Review the work and suggest next steps.\n\nOriginal request\n\(String(task.prefix(2000)))\n\nFrom \(source.agent.displayName)\n\(String(answer.prefix(6000)))")
+    }
+
+    func startHandoff(_ session: Session) {
+        guard let project = project(session.projectID) else { return }
+        let draft = SessionDraft(project: project, source: session, context: handoffContext(session))
+        drafts.insert(draft, at: 0)
+        select(.draft(draft.id))
+    }
+
+    func newSession(in project: Project? = nil) {
+        guard let project = project ?? selectedProject ?? (projects.count == 1 ? projects.first : nil) else {
+            choosingProject = true
+            return
+        }
+        let draft = SessionDraft(project: project)
+        drafts.insert(draft, at: 0)
+        select(.draft(draft.id))
+    }
+
+    func discard(_ draft: SessionDraft) {
+        guard !draft.sending else { return }
+        if selection == .draft(draft.id) { select(.project(draft.project.id)) }
+        drafts.removeAll { $0.id == draft.id }
+    }
+
+    func rename(_ session: Session) async {
+        let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
         do {
-            let session = try await manager.open(draft, worktreesDir: paths.worktreesDir)
+            try await store?.renameSession(session.id, title: name)
             await refresh()
-            select(.session(session.id))
+        } catch { errorMessage = String(describing: error) }
+    }
+
+    func sendFirstMessage(in draft: SessionDraft) async {
+        guard let manager, !draft.sending, drafts.contains(where: { $0.id == draft.id }),
+              var ready = draft.options.preparedForSend() else { return }
+        if let source = draft.source {
+            ready.title = String(localized: "Review · \(source.title)")
+        }
+        draft.error = nil
+        draft.sending = true
+        defer { draft.sending = false }
+        do {
+            let session = try await manager.open(ready, worktreesDir: paths.worktreesDir)
+            await refresh()
+            if selection == .draft(draft.id) { select(.session(session.id)) }
+            drafts.removeAll { $0.id == draft.id }
         } catch {
-            errorMessage = "\(error)"
+            draft.error = String(describing: error)
         }
     }
 
-    func send(_ message: String) async {
-        guard let manager, let id = selectedSession?.id else { return }
+    func send(_ message: String, to id: String) async {
+        guard let manager, let target = sessionByID[id], !inTerminal(target), sending.insert(id).inserted else { return }
+        defer { sending.remove(id) }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         do {
             try await manager.send(sessionID: id, message: text)
-            await loadTranscript()
+            if sessionDrafts[id] == message { sessionDrafts[id] = nil }
+            if selection == .session(id) { await loadTranscript() }
         } catch {
             errorMessage = "\(error)"
         }
     }
 
-    func stop() async {
-        guard let manager, let id = selectedSession?.id else { return }
+    func stop(_ id: String) async {
+        do { try await manager?.stop(sessionID: id) }
+        catch { errorMessage = "\(error)" }
+    }
+
+    func setPermission(_ permission: PermissionLevel, for session: Session) async {
+        guard let store, !sending.contains(session.id), session.status != .running else { return }
         do {
-            try await manager.stop(sessionID: id)
-        } catch {
-            errorMessage = "\(error)"
-        }
+            try await store.setPermission(session.id, permission: permission)
+            await refresh()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     /// Takes effect from the session's next message.
@@ -319,7 +468,10 @@ final class AppModel {
     func update(_ bot: Bot) async {
         guard let store else { return }
         do {
-            try await store.updateBot(bot)
+            var updated = bot
+            // The bot may have opened its first conversation while its sheet was visible.
+            updated.sessionID = try await store.bot(id: bot.id)?.sessionID
+            try await store.updateBot(updated)
             await refresh()
         } catch {
             errorMessage = "\(error)"
@@ -329,24 +481,46 @@ final class AppModel {
     func removeBot(_ id: String) async {
         try? await store?.removeBot(id)
         if selectedBotID == id { selectedBotID = nil }
+        if botFilterID == id { botFilterID = nil }
+        unread[id] = nil
         await refresh()
         await loadBotChat()
     }
 
     func selectBot(_ id: String) {
+        if selectedBotID != id { botChat = [] }
         selectedBotID = id
+        showBots = true
         Task { await loadBotChat() }
     }
 
     func loadBotChat() async {
         guard let store, let bot = selectedBot else { botChat = []; return }
-        botChat = (try? await store.conversation(botID: bot.id)) ?? []
+        let messages = (try? await store.conversation(botID: bot.id)) ?? []
+        guard selectedBot?.id == bot.id else { return }
+        botChat = messages
     }
 
-    func sendToBot(_ text: String) async {
-        guard let engine, let bot = selectedBot else { return }
+    func markBotRead(_ id: String) async {
+        guard let store, selectedBot?.id == id, showBots else { return }
+        let ids = botChat.filter { $0.sender == Address.botAddress(id) && $0.readAt == nil }.map(\.id)
+        guard !ids.isEmpty else { return }
+        try? await store.markRead(ids)
+        await refreshUnread()
+    }
+
+    private func refreshUnread() async {
+        guard let inbox = try? await store?.inbox(Address.human) else { return }
+        let grouped = Dictionary(grouping: inbox, by: \.sender)
+        unread = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, grouped[$0.address]?.count ?? 0) })
+    }
+
+    func sendToBot(_ text: String, to bot: Bot) async {
+        guard let engine, sendingToBots.insert(bot.id).inserted else { return }
+        defer { sendingToBots.remove(bot.id) }
         do {
             try await engine.send(botID: bot.id, text: text)
+            if botDrafts[bot.id] == text { botDrafts[bot.id] = nil }
             await loadBotChat()
             await refreshBusy()
         } catch {

@@ -75,11 +75,11 @@ public struct BoidPaths: Sendable {
     /// Memory layout, shared by every agent:
     ///   memory/global/user.md            facts about you, read by everyone
     ///   memory/bots/<bot id>/MEMORY.md   one bot's own notes
-    ///   memory/projects/<name>/PROJECT.md facts about one project
+    ///   memory/projects/<project id>/PROJECT.md facts about one project
     public var globalMemory: URL { memoryDir.appendingPathComponent("global/user.md") }
     public func botMemory(_ botID: String) -> URL { memoryDir.appendingPathComponent("bots/\(botID)/MEMORY.md") }
     public func projectMemory(_ project: Project) -> URL {
-        memoryDir.appendingPathComponent("projects/\(project.name)/PROJECT.md")
+        memoryDir.appendingPathComponent("projects/\(project.id)/PROJECT.md")
     }
     public func botWorkdir(_ botID: String) -> URL { botsDir.appendingPathComponent(botID, isDirectory: true) }
 

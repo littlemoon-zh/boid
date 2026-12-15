@@ -33,6 +33,7 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     static func permissionMode(for level: PermissionLevel) -> String {
         switch level {
         case .readOnly: return "plan"
+        case .manual: return "manual"
         case .edit: return "acceptEdits"
         case .full: return "bypassPermissions"
         }
@@ -40,6 +41,7 @@ public struct ClaudeCodeAdapter: AgentAdapter {
 }
 
 public final class ClaudeCodeParser: AgentEventParser {
+    private var emittedText = false
     public init() {}
 
     public func parse(line: String) -> [AgentEvent] {
@@ -59,7 +61,10 @@ public final class ClaudeCodeParser: AgentEventParser {
             for block in content {
                 switch block["type"] as? String {
                 case "text":
-                    if let text = block["text"] as? String, !text.isEmpty { events.append(.text(text)) }
+                    if let text = block["text"] as? String, !text.isEmpty {
+                        emittedText = true
+                        events.append(.text(text))
+                    }
                 case "tool_use":
                     let name = block["name"] as? String ?? "tool"
                     events.append(.toolUse(name: name, detail: JSONLine.summarize(block["input"])))
@@ -80,14 +85,14 @@ public final class ClaudeCodeParser: AgentEventParser {
                 return [.rateLimited(message: result, resetsAt: RateLimitDetector.resetDate(in: result))]
             }
             let usageJSON = json["usage"] as? [String: Any]
-            let usage = TokenUsage(
-                inputTokens: JSONLine.int(usageJSON?["input_tokens"]),
-                outputTokens: JSONLine.int(usageJSON?["output_tokens"]),
-                costUSD: JSONLine.double(json["total_cost_usd"])
-            )
+            let usage = TokenUsage.claude(usageJSON ?? [:], cost: JSONLine.double(json["total_cost_usd"]))
             var message = result
             if message.isEmpty, isError { message = json["subtype"] as? String ?? "error" }
-            return [.completed(result: message, isError: isError, usage: usage)]
+            // A local slash command may return only a result, with no assistant block.
+            var events: [AgentEvent] = []
+            if !emittedText && !isError && !message.isEmpty { events.append(.text(message)) }
+            events.append(.completed(result: message, isError: isError, usage: usage))
+            return events
 
         default:
             return [.other(type: type.isEmpty ? "unknown" : type)]

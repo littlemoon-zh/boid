@@ -36,6 +36,7 @@ public enum DemoMode {
             "PATH": bin.path + ":" + (base["PATH"] ?? "/usr/bin:/bin"),
             "BOID_HOME": paths.root.path,
             "FAKEAGENT_DELAY": "0.15",
+            "FAKEAGENT_DEMO": "1",
             "FAKEAGENT_LOG": paths.root.appendingPathComponent("fake-launches.jsonl").path,
         ]
     }
@@ -52,8 +53,8 @@ public enum DemoMode {
         let folder = paths.root.appendingPathComponent("demo-project", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "# Demo project\n".write(to: folder.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        let project = try await store.addProject(path: folder.path, name: "demo-project")
-        let bot = try await engine.createBot(Bot(name: "Demo", proactivity: .suggest, projectIDs: [project.id]))
+        var project = try await store.addProject(path: folder.path, name: "demo-project")
+        let bot = try await engine.createBot(Bot(name: "Robin", effort: .medium, proactivity: .suggest, projectIDs: [project.id]))
 
         let sessions: [(String, AgentKind, String)] = [
             ("Fix the login bug", .claudeCode, "Fix the login bug"),
@@ -62,12 +63,22 @@ public enum DemoMode {
             ("Hits a usage limit", .claudeCode, "Refactor everything [[fake:ratelimit]]"),
             ("Long running task", .codex, "Migrate the database [[fake:hang]]"),
         ]
+        try await engine.send(botID: bot.id, text: "Keep an eye on the release notes for me.")
         for (title, agent, prompt) in sessions {
             var draft = NewSession.defaults(for: project, prompt: prompt, title: title)
             draft.setAgent(agent)
+            if title == "Write release notes" {
+                draft.startedBy = bot.id
+                draft.effort = .high
+            }
             try await manager.open(draft)
         }
-        try await engine.send(botID: bot.id, text: "Hi! Who are you, and what is going on in demo-project?")
+        // The demo already has a long-running writer. New conversations can
+        // inspect its folder without competing for edits.
+        project.defaultAgent = .codex
+        project.defaultEffort = .xhigh
+        project.defaultPermission = .readOnly
+        try await store.updateProject(project)
         return Seeded(project: project, bot: bot)
     }
 }

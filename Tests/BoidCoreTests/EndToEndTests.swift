@@ -124,6 +124,29 @@ final class EndToEndSessionTests: XCTestCase {
         XCTAssertTrue(result)
     }
 
+    func testRunStartResetsOnFollowUpAndClearsAfterStop() async throws {
+        let fake = try FakeCLI()
+        let store = try BoidStore.inMemory()
+        let manager = await fake.manager(store: store)
+        let session = try await manager.launch(goalID: nil, title: "Timer", agent: .codex,
+                                               prompt: "[[fake:hang]]", workdir: try temporaryDirectory())
+        let id = session.id
+        let first = await manager.runStartedAt(id)
+        try await store.setSummary(id, "Running a tool")
+        let during = await manager.runStartedAt(id)
+        XCTAssertEqual(first, during)
+        try await manager.stop(sessionID: id)
+        await manager.wait(for: id)
+        let stopped = await manager.runStartedAt(id)
+        XCTAssertNil(stopped)
+
+        try await manager.send(sessionID: id, message: "[[fake:hang]]")
+        let next = await manager.runStartedAt(id)
+        try await manager.stop(sessionID: id)
+        await manager.wait(for: id)
+        XCTAssertGreaterThan(try XCTUnwrap(next), try XCTUnwrap(first))
+    }
+
     func testStopEndsAHungRun() async throws {
         let fake = try FakeCLI()
         let store = try BoidStore.inMemory()
@@ -307,6 +330,11 @@ final class DemoModeTests: XCTestCase {
         let statuses = Dictionary(uniqueKeysWithValues: sessions.map { ($0.title, $0.status) })
         XCTAssertEqual(statuses["Fix the login bug"], .done)
         XCTAssertEqual(statuses["Write release notes"], .done)
+        let notes = try XCTUnwrap(sessions.first { $0.title == "Write release notes" })
+        let linked = try await eventually(timeout: 15) {
+            try await store.conversation(botID: seeded.bot.id).contains { $0.sessionID == notes.id }
+        }
+        XCTAssertTrue(linked, "the demo coordinator must receive a report linked to the worker")
         XCTAssertEqual(statuses["Try Antigravity"], .done)
         XCTAssertEqual(statuses["Hits a usage limit"], .failed)
         XCTAssertEqual(statuses["Long running task"], .running)

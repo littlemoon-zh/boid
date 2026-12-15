@@ -6,6 +6,12 @@ import SwiftUI
 struct BoidApp: App {
     @State private var model = AppModel()
     @State private var updater = Updater()
+    @AppStorage("boid.appearance") private var appearance = Appearance.system
+
+    private var language: Locale {
+        if Bundle.main.preferredLocalizations.first == "zh-Hans" { return Locale(identifier: "zh_Hans") }
+        return .autoupdatingCurrent
+    }
 
     init() {
         // `swift run BoidApp` starts a plain executable; make it a regular,
@@ -18,10 +24,19 @@ struct BoidApp: App {
         WindowGroup("boid") {
             ContentView()
                 .environment(model)
+                .environment(\.locale, language)
+                .preferredColorScheme(appearance.scheme)
                 .frame(minWidth: 900, minHeight: 560)
+                .ignoresSafeArea(.container, edges: .top)
         }
-        .windowToolbarStyle(.unifiedCompact)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1240, height: 780)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Session") { model.newSession() }
+                    .keyboardShortcut("n")
+                    .disabled(model.projects.isEmpty)
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.isEnabled)
@@ -32,6 +47,8 @@ struct BoidApp: App {
             SettingsView()
                 .environment(updater)
                 .environment(model)
+                .environment(\.locale, language)
+                .preferredColorScheme(appearance.scheme)
         }
     }
 }

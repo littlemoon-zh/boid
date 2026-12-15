@@ -15,10 +15,13 @@ public struct NewSession: Sendable, Equatable {
     public var startedBy: String
     /// Folder for a session without a project.
     public var workdir: String?
+    /// Open a new conversation linked to the original task, with its own CLI identity.
+    public var handoffFrom: String?
 
     public init(project: Project?, title: String, prompt: String, agent: AgentKind, model: String? = nil,
                 effort: Effort? = nil, permission: PermissionLevel = .edit, isolation: Isolation = .folder,
                 startedBy: String = Address.you, workdir: String? = nil) {
+        self.handoffFrom = nil
         self.project = project
         self.title = title
         self.prompt = prompt
@@ -36,7 +39,7 @@ public struct NewSession: Sendable, Equatable {
                                 startedBy: String = Address.you) -> NewSession {
         NewSession(project: project, title: title ?? Self.title(from: prompt), prompt: prompt,
                    agent: project.defaultAgent, model: project.defaultModel,
-                   effort: project.defaultEffort?.clamped(to: project.defaultAgent),
+                   effort: project.defaultEffort?.clamped(to: project.defaultAgent, model: project.defaultModel),
                    permission: project.defaultPermission, isolation: project.defaultIsolation,
                    startedBy: startedBy)
     }
@@ -46,8 +49,21 @@ public struct NewSession: Sendable, Equatable {
     public mutating func setAgent(_ agent: AgentKind) {
         guard agent != self.agent else { return }
         self.agent = agent
+        permission = permission.supported(by: agent)
         model = project?.defaultAgent == agent ? project?.defaultModel : nil
-        effort = effort?.clamped(to: agent)
+        effort = effort?.clamped(to: agent, model: model)
+    }
+
+    /// Freeze the first message and its options only when the user presses Send.
+    public func preparedForSend() -> Self? {
+        var ready = self
+        ready.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ready.prompt.isEmpty else { return nil }
+        ready.title = Self.title(from: ready.prompt)
+        if let name = model?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            ready.model = name.isEmpty ? nil : name
+        }
+        return ready
     }
 
     /// A short title from the first line of a prompt.
