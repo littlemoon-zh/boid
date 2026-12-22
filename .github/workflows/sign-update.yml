@@ -16,18 +16,15 @@ permissions:
   contents: read
 
 jobs:
-  sign:
+  fetch:
+    # GitHub restricts draft downloads to principals with push access.
+    # This job has no checkout, signing secret or release mutation step.
+    permissions:
+      contents: write
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15-intel
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            App/Info.plist
-            scripts/sparkle-sign.swift
-          sparse-checkout-cone-mode: false
       - name: Fetch the tested ZIP and check its digest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,6 +35,33 @@ jobs:
           [[ "$ASSET" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -H "Accept: application/octet-stream" > update.zip
           echo "$DIGEST  update.zip" | shasum -a 256 -c -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-zip
+          path: update.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    needs: fetch
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            App/Info.plist
+            scripts/sparkle-sign.swift
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-zip
+      - name: Verify the ZIP before signing
+        env:
+          DIGEST: ${{ inputs.sha256 }}
+        run: echo "$DIGEST  update.zip" | shasum -a 256 -c -
       - name: Sign the ZIP without extracting it
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
