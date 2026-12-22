@@ -7,7 +7,8 @@ set -euo pipefail
 version="${1:?version}"
 build="${2:?build number}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dist="$root/dist"
+dist="${BOID_DIST_DIR:-$root/dist}"
+[[ "$dist" = /* ]] || { echo "BOID_DIST_DIR must be absolute" >&2; exit 1; }
 app="$dist/boid.app"
 
 cd "$root/App"

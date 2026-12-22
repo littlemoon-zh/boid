@@ -4,7 +4,7 @@
 
 A native macOS workspace for Claude Code, Codex and Antigravity. Run sessions directly or delegate work to a bot. Each agent uses its own installed CLI and login.
 
-**Download:** [latest release](https://github.com/littlemoon-zh/boid/releases/latest) (get `boid-<version>.dmg`). Every merge to `main` ships a new version, and the installed app updates itself through Sparkle. boid is not notarized by Apple, so the first launch is blocked once: open **System Settings → Privacy & Security** and click **Open Anyway**.
+**Download:** [latest release](https://github.com/littlemoon-zh/boid/releases/latest) (get `boid-<version>.dmg`). Releases are manual. Installed copies check for signed updates through Sparkle. boid is not notarized by Apple, so the first launch is blocked once: open **System Settings → Privacy & Security** and click **Open Anyway**.
 
 ## Working in boid
 
@@ -139,12 +139,15 @@ Run `BOID_LIVE_TESTS=1 swift test --filter NativeLiveTests` to exercise three tu
 
 The app follows the system language (English or Simplified Chinese). You can override it in **Settings → General → Language**; it applies after a restart. Translations live in `App/Resources/<lang>.lproj/Localizable.strings`, keyed by the English text. To add a language, add a `.lproj` folder and list it under `CFBundleLocalizations` in `App/Info.plist`.
 
-## CI and releases
+## Releases from a Mac
 
-- `ci.yml`: every push builds and tests on Linux (BoidCore, boidctl) and macOS (core + packaged app). Compiler errors show up as annotations on the check.
-- `release.yml`: every merge to `main` publishes `v0.1.<n>` to GitHub Releases with a `.dmg`, an update `.zip` and `appcast.xml`.
-- Update signing: updates are signed with an EdDSA key. The private key is the Actions secret `SPARKLE_ED_PRIVATE_KEY`; the public key is in `App/Info.plist`. A missing secret stops the release before publication.
-- The app is ad-hoc signed only, not notarized.
+Pushes do not start builds or publish updates. The release Mac needs Xcode, Swift and GitHub CLI authenticated as the repository owner. Choose a new integer build number N above the latest release. The version will be `0.1.N`.
+
+1. From a clean checkout, run `scripts/release-local.sh prepare N`. It tests the core and app, builds the universal ZIP and DMG, then runs the packaged app against isolated simulated agents. On Apple Silicon with Rosetta it also tests the Intel slice. Review the files in `dist/release-0.1.N`.
+2. Push the tested commit to `main`. Run `scripts/release-local.sh publish N /path/to/notes.md` to upload a draft and request a signature. Only this step invokes the manual `sign-update.yml` workflow. It checks the ZIP digest and signs it with the existing `SPARKLE_ED_PRIVATE_KEY` secret. The private key stays on GitHub.
+3. The local script verifies the signature against `App/Info.plist`, generates `appcast.xml`, checks the uploaded assets and publishes the release. A failed signing step leaves a draft. Retry publish with the same tested files and commit.
+
+The default build uses ad hoc code signing and has no Apple notarization.
 
 ## Plan data
 

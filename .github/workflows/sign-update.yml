@@ -1,0 +1,53 @@
+name: Sign update
+run-name: Sign Boid asset ${{ inputs.asset }}
+on:
+  workflow_dispatch:
+    inputs:
+      asset:
+        description: Numeric ID of the locally built release ZIP
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the tested ZIP on the release Mac
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            App/Info.plist
+            scripts/sparkle-sign.swift
+          sparse-checkout-cone-mode: false
+      - name: Fetch the tested ZIP and check its digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.asset }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ASSET" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -H "Accept: application/octet-stream" > update.zip
+          echo "$DIGEST  update.zip" | shasum -a 256 -c -
+      - name: Sign the ZIP without extracting it
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          export SPARKLE_PUBLIC_KEY=$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' App/Info.plist)
+          swift scripts/sparkle-sign.swift update.zip > signature.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signature
+          path: signature.txt
+          retention-days: 1
+          if-no-files-found: error

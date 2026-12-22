@@ -4,7 +4,7 @@
 
 一个原生 macOS 工作台。可以直接与 Claude Code、Codex 或 Antigravity 对话，也可以让 Bot 协调多个会话。每个 Agent 继续使用自己的 CLI 和登录账号。
 
-**下载**：[最新版本](https://github.com/littlemoon-zh/boid/releases/latest)（下载 `boid-<版本>.dmg`）。每次合并到 main 都会自动发一个新版本，装好之后 App 会通过 Sparkle 自动更新。第一次打开时 macOS 会因为没有公证而拦截，去「系统设置 → 隐私与安全性」点「仍要打开」即可（只需一次）。
+**下载**：[最新版本](https://github.com/littlemoon-zh/boid/releases/latest)（下载 `boid-<版本>.dmg`）。手动发版后，已安装的 App 通过 Sparkle 自动更新。第一次打开时 macOS 会因为没有公证而拦截，去「系统设置 → 隐私与安全性」点「仍要打开」即可（只需一次）。
 
 ## 使用方式
 
@@ -115,12 +115,15 @@ swift run boidctl parse codex recorded.jsonl   # 用录下来的事件流检查�
 
 `BOID_LIVE_TESTS=1 swift test --filter NativeLiveTests` 会使用本机三个 CLI 的账号，各发三轮消息并测试重连，会消耗额度。常规测试使用模拟 Agent。
 
-## CI 和发布
+## 在 Mac 上发布
 
-- `ci.yml`：每次推送在 Linux（BoidCore、boidctl）和 macOS（核心 + 打包 App）上编译和测试，编译错误以 annotation 形式挂在 check 上。
-- `release.yml`：每次合并到 main，打包并发布 `v0.1.<序号>` 到 GitHub Releases，附 `.dmg`、`.zip` 和 `appcast.xml`。
-- 自动更新签名：更新包用 EdDSA 私钥签名，私钥放在仓库 Actions secret `SPARKLE_ED_PRIVATE_KEY`，公钥写在 `App/Info.plist`。没有这个 secret 时，发布会停止。
-- App 只做了 ad-hoc 签名，没有 Apple 公证。
+推送代码不会触发构建或发版。Mac 需要安装 Xcode、Swift 和 GitHub CLI，并使用仓库所有者的账号登录。选一个大于当前发布序号的整数 N，新版本号为 `0.1.N`。
+
+1. 在干净的工作区运行 `scripts/release-local.sh prepare N`，本地测试核心和 App、打包通用 ZIP 和 DMG，再用隔离的模拟智能体验证 App。在安装了 Rosetta 的 Apple Silicon 上也会测试 Intel 版本。产物位于 `dist/release-0.1.N`。
+2. 把测过的提交推送到 `main`，运行 `scripts/release-local.sh publish N /path/to/notes.md`，上传草稿。只有这一步手动调用 GitHub 的 `sign-update.yml`，校验 ZIP 摘要并用现有的 `SPARKLE_ED_PRIVATE_KEY` 签名。私钥保留在 GitHub。
+3. 本机用 `App/Info.plist` 的公钥验签，生成 `appcast.xml`，核对上传文件后发布。签名失败时保留草稿，可用相同的提交和产物重试发布。
+
+默认构建使用 ad hoc 代码签名，没有 Apple 公证。
 
 ## 界面语言
 
