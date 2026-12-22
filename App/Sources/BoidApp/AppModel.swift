@@ -109,6 +109,7 @@ struct TranscriptItem: Identifiable, Equatable {
     var date: Date
     var kind: Kind
     var text: String
+    var delivery: MessageDelivery? = nil
 }
 
 /// UI state. Reads everything from `BoidStore` and refreshes when the session
@@ -467,7 +468,8 @@ final class AppModel {
         resolvedScreenshots = resolvedScreenshots.filter { $0.key <= resolvedThrough }
         resolvedScreenshots.merge(newImages) { _, new in new }
         var items = messages.map {
-            TranscriptItem(id: "m\($0.id)", date: $0.createdAt, kind: .prompt(from: $0.sender), text: $0.body)
+            TranscriptItem(id: "m\($0.id)", date: $0.createdAt, kind: .prompt(from: $0.sender),
+                           text: $0.body, delivery: $0.delivery)
         }
         for stored in events {
             switch stored.event {

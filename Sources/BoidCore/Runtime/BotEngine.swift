@@ -89,7 +89,8 @@ public actor BotEngine {
     public func send(botID: String, text: String) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let bot = try await store.bot(id: botID) else { return }
-        let message = try await store.send(from: Address.human, to: bot.address, kind: .chat, body: trimmed)
+        let message = try await store.send(from: Address.human, to: bot.address, kind: .chat, body: trimmed,
+                                           delivery: isBusy(botID) ? .queue : nil)
         changesContinuation.yield(botID)
         try await deliver(Delivery(prompt: trimmed, sourceID: nil, messageID: message.id), to: bot)
     }

@@ -126,6 +126,8 @@ public enum Schema {
             runtime_id TEXT NOT NULL
         );
         """,
+        // v7: keep the delivery choice out of the prompt and provider history.
+        "ALTER TABLE messages ADD COLUMN delivery TEXT;",
     ]
 
     public static var currentVersion: Int { migrations.count }

@@ -378,7 +378,7 @@ public actor SessionManager {
         guard !text.isEmpty else { return }
         try await connection.steer(text)
         try await store.send(from: Address.human, to: recipient, kind: .chat, body: text,
-                             sessionID: recipient == sessionID ? sessionID : nil)
+                             sessionID: recipient == sessionID ? sessionID : nil, delivery: .steer)
         notifyChanged(sessionID)
     }
 

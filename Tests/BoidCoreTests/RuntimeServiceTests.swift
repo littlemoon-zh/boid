@@ -93,6 +93,7 @@ final class RuntimeServiceTests: XCTestCase {
             try await host.waitForIdle(id, client: fresh)
             let messages = try await host.store.inbox(id, unreadOnly: false)
             XCTAssertEqual(messages.map(\.body), [draft.prompt, "change", "later"])
+            XCTAssertEqual(messages.map(\.delivery), [nil, .steer, .queue])
             let sessionAfter = try await host.store.session(id: id)
             XCTAssertEqual(sessionAfter?.status, .done)
         }
@@ -151,6 +152,7 @@ final class RuntimeServiceTests: XCTestCase {
         XCTAssertNil(state.pending[bot.id])
         let mail = try await host.store.conversation(botID: bot.id)
         let answers = mail.filter { $0.sender == bot.address }
+        XCTAssertEqual(mail.filter { $0.sender == Address.human }.map(\.delivery), [nil, .queue, .steer])
         XCTAssertEqual(answers.count, 2)
         XCTAssertTrue(answers.last?.body.contains("third") == true)
     }

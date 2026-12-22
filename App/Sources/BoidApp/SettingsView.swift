@@ -28,6 +28,7 @@ struct SettingsView: View {
     @AppStorage("boid.appearance") private var appearance = Appearance.system
     @AppStorage("boid.language") private var language = AppLanguage.system.rawValue
     @AppStorage(ChatLayout.sizeKey) private var textSize = ChatLayout.defaultSize
+    @AppStorage(RunningShortcuts.key) private var returnAction = RunningShortcuts.initial
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,6 +49,7 @@ struct SettingsView: View {
                         }
                         .settingsPicker()
                     }
+                    runningMessages
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Language")
@@ -94,6 +96,28 @@ struct SettingsView: View {
         .background(Theme.canvas)
         .foregroundStyle(Theme.ink)
         .tint(Theme.accent)
+    }
+
+    private var runningMessages: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Return while an agent is running")
+                Spacer()
+                Picker("Return while an agent is running", selection: $returnAction) {
+                    Text("Queue").tag(MessageDelivery.queue)
+                    Text("Steer").tag(MessageDelivery.steer)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 164)
+            }
+            Group {
+                if returnAction == .queue {
+                    Text("↩ queues the message for the next turn. ⌘↩ steers the current turn.")
+                } else {
+                    Text("↩ steers the current turn. ⌘↩ queues the message for the next turn.")
+                }
+            }
+            .font(.callout).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var themes: some View {

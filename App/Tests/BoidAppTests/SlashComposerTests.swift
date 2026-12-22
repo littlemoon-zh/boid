@@ -4,6 +4,19 @@ import Testing
 @testable import BoidApp
 
 struct SlashComposerTests {
+    @Test func runningShortcutsPreserveBothActions() throws {
+        #expect(RunningShortcuts.initial == .queue)
+        for mode in [MessageDelivery.queue, .steer] {
+            #expect(RunningShortcuts(preference: mode, running: false, command: false) == nil)
+            let message = try #require(RunningShortcuts(preference: mode, running: true, command: false))
+            #expect(message.enter == mode)
+            #expect(message.commandEnter == (mode == .steer ? .queue : .steer))
+            let command = try #require(RunningShortcuts(preference: mode, running: true, command: true))
+            #expect(command.enter == .queue)
+            #expect(command.commandEnter == nil)
+        }
+    }
+
     @Test func keepLocalActionsAddressableWhenAgentOwnsTheName() {
         let model = SlashAction(id: "model", title: "Pick model", icon: "cpu")
         let items = SlashAction.menu(agent: .claudeCode, commands: [.init(id: "model", description: "Native")],

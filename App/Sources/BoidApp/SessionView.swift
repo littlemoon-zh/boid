@@ -202,6 +202,7 @@ struct TranscriptRow: View {
                     Text(verbatim: bot.name).font(.caption).foregroundStyle(Theme.accent)
                 }
                 PromptBubble(text: item.text)
+                if let mode = item.delivery { DeliveryLabel(mode: mode) }
             }
         case .event(let event):
             switch event {

@@ -308,6 +308,8 @@ struct BotMessageRow: View {
                 PromptBubble(text: message.body)
                 if model.queuedBotMessages.contains(message.id) {
                     Label("Queued", systemImage: "clock").font(.caption).foregroundStyle(Theme.muted)
+                } else if let mode = message.delivery {
+                    DeliveryLabel(mode: mode)
                 }
             }
         } else {

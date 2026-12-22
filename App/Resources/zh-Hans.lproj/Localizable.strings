@@ -348,8 +348,11 @@
 "Queue paused" = "队列已暂停";
 "Resume queue" = "继续发送";
 "Remove from queue" = "移出队列";
-"Send to the running agent now (⌘↩)" = "立即补充给正在运行的智能体 (⌘↩)";
-"Send after this turn finishes (↩)" = "本轮结束后按顺序发送 (↩)";
+"Send to the running agent now" = "立即补充给正在运行的智能体";
+"Send after this turn finishes" = "本轮结束后按顺序发送";
+"Return while an agent is running" = "智能体运行时按回车";
+"↩ queues the message for the next turn. ⌘↩ steers the current turn." = "↩ 将消息排到下一轮发送，⌘↩ 立即补充到当前任务。";
+"↩ steers the current turn. ⌘↩ queues the message for the next turn." = "↩ 立即补充到当前任务，⌘↩ 将消息排到下一轮发送。";
 "Press Return to queue a command. Steer accepts messages only." = "回车将命令加入队列。只有普通消息可以即时引导。";
 "Compact this conversation" = "压缩当前对话的上下文";
 "Plan a task for one turn" = "仅在本轮规划任务";

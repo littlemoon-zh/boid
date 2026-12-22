@@ -188,6 +188,11 @@ public extension Session {
     var botID: String? { startedBy == Address.you ? nil : startedBy }
 }
 
+/// Only follow-ups submitted during an active turn have a delivery choice.
+public enum MessageDelivery: String, Codable, Sendable {
+    case queue, steer
+}
+
 public struct MailMessage: Codable, Sendable, Identifiable, Equatable {
     public var id: Int64
     public var sender: String
@@ -197,6 +202,7 @@ public struct MailMessage: Codable, Sendable, Identifiable, Equatable {
     public var sessionID: String?
     public var createdAt: Date
     public var readAt: Date?
+    public var delivery: MessageDelivery? = nil
 }
 
 public enum AccountState: String, Codable, Sendable {

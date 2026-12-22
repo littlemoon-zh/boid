@@ -452,7 +452,7 @@ public actor BoidStore {
         try db.transaction {
             guard try nextQueuedInput(input.sessionID) == input, try removeInput(input) else { return false }
             try send(from: Address.human, to: input.sessionID, kind: .chat, body: input.body,
-                     sessionID: input.sessionID)
+                     sessionID: input.sessionID, delivery: .queue)
             return true
         }
     }
@@ -461,14 +461,18 @@ public actor BoidStore {
 
     @discardableResult
     public func send(from sender: String, to recipient: String, kind: MessageKind, body: String,
-                     sessionID: String? = nil) throws -> MailMessage {
+                     sessionID: String? = nil, delivery: MessageDelivery? = nil) throws -> MailMessage {
         let now = Date()
         try db.run(
-            "INSERT INTO messages (sender, recipient, kind, body, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            [.text(sender), .text(recipient), .text(kind.rawValue), .text(body), .optional(sessionID), .date(now)]
+            """
+            INSERT INTO messages (sender, recipient, kind, body, session_id, created_at, delivery)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text(sender), .text(recipient), .text(kind.rawValue), .text(body), .optional(sessionID),
+             .date(now), .optional(delivery?.rawValue)]
         )
         return MailMessage(id: db.lastInsertRowID, sender: sender, recipient: recipient, kind: kind,
-                           body: body, sessionID: sessionID, createdAt: now, readAt: nil)
+                           body: body, sessionID: sessionID, createdAt: now, readAt: nil, delivery: delivery)
     }
 
     public func inbox(_ recipient: String, unreadOnly: Bool = true) throws -> [MailMessage] {
@@ -623,7 +627,8 @@ public actor BoidStore {
                     body: row.string("body") ?? "",
                     sessionID: row.string("session_id"),
                     createdAt: row.date("created_at") ?? Date(),
-                    readAt: row.date("read_at"))
+                    readAt: row.date("read_at"),
+                    delivery: row.string("delivery").flatMap(MessageDelivery.init(rawValue:)))
     }
 
     private static func account(from row: Row) -> Account {
