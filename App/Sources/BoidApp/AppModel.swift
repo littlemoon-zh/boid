@@ -38,16 +38,15 @@ final class SessionDraft: Identifiable {
         }
     }
 
-    private(set) var purpose = Purpose.review
-
-    func switchPurpose(to next: Purpose) {
-        guard source != nil, next != purpose else { return }
-        let original = purpose.instruction
-        var notes = options.prompt
-        if notes.hasPrefix(original) { notes.removeFirst(original.count) }
-        notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        options.prompt = next.instruction + (notes.isEmpty ? "" : "\n\n" + notes)
-        purpose = next
+    var purpose = Purpose.review {
+        didSet {
+            guard source != nil, oldValue != purpose else { return }
+            let original = oldValue.instruction
+            var notes = options.prompt
+            if notes.hasPrefix(original) { notes.removeFirst(original.count) }
+            notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            options.prompt = purpose.instruction + (notes.isEmpty ? "" : "\n\n" + notes)
+        }
     }
 
     init(project: Project?, preferences: SessionModelPreferences, source: Session? = nil, context: String = "") {

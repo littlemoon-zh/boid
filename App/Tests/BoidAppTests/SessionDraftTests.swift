@@ -56,6 +56,21 @@ struct SessionDraftTests {
         }
     }
 
+    @Test func handoffPickerPreservesUserNotesAndContext() {
+        withPreferences { prefs in
+            let source = Session(goalID: nil, title: "Check", agent: .claudeCode, workdir: "/test")
+            let draft = SessionDraft(project: nil, preferences: prefs, source: source, context: "original")
+            let review = draft.options.prompt
+            draft.options.prompt += "\n\nCheck the diff first."
+            draft.purpose = .continueTask
+            #expect(draft.options.prompt == SessionDraft.Purpose.continueTask.instruction + "\n\nCheck the diff first.")
+            draft.purpose = .review
+            #expect(draft.options.prompt == review + "\n\nCheck the diff first.")
+            #expect(draft.handoffContext == "original")
+            #expect(draft.options.permission == .readOnly)
+        }
+    }
+
     @Test func restoresHistoryOnceAndHonorsReset() {
         withPreferences { prefs in
             var user = Session(goalID: nil, title: "Work", agent: .claudeCode, model: "opus",

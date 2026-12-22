@@ -54,7 +54,7 @@ struct DraftSessionView: View {
 
     private var handoffControls: some View {
         HStack {
-            Picker("Next step", selection: Binding(get: { draft.purpose }, set: draft.switchPurpose)) {
+            Picker("Next step", selection: $draft.purpose) {
                 Text("Review").tag(SessionDraft.Purpose.review)
                 Text("Continue").tag(SessionDraft.Purpose.continueTask)
             }
