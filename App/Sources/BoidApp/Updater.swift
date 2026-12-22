@@ -1,4 +1,5 @@
 #if os(macOS)
+import BoidCore
 import Foundation
 import Observation
 import Sparkle
@@ -21,7 +22,7 @@ final class Updater {
     }
 
     init() {
-        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
+        guard !DemoMode.isRequested(), Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
         let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
                                                       userDriverDelegate: nil)
         self.controller = controller

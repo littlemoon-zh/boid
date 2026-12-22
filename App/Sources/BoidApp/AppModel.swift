@@ -210,7 +210,8 @@ final class AppModel {
         do {
             let store = try paths.openStore()
             if isDemo {
-                let manager = SessionManager(store: store, paths: paths, boidctl: Self.boidctlPath())
+                let env = try DemoMode.environment(paths: paths, fakeagent: Self.helperPath("fakeagent"))
+                let manager = SessionManager(store: store, paths: paths, boidctl: Self.boidctlPath(), baseEnvironment: env)
                 let engine = BotEngine(store: store, manager: manager, paths: paths, boidctl: Self.boidctlPath())
                 let demo = RuntimeService(paths: paths, manager: manager, engine: engine)
                 self.store = store
@@ -226,7 +227,8 @@ final class AppModel {
         } catch {
             self.store = nil
             self.runtime = nil
-            self.errorMessage = String(localized: "Could not open the database: \(String(describing: error))")
+            self.errorMessage = isDemo ? "Demo mode: \(error)" :
+                String(localized: "Could not open the database: \(String(describing: error))")
         }
         tasks.append(Task { [weak self] in
             let installed = await Task.detached {
@@ -243,8 +245,6 @@ final class AppModel {
 
     private func startDemo(store: BoidStore, manager: SessionManager, engine: BotEngine) async {
         do {
-            let env = try DemoMode.environment(paths: paths, fakeagent: Self.helperPath("fakeagent"))
-            await manager.setBaseEnvironment(env)
             let seeded = try await DemoMode.seed(store: store, manager: manager, engine: engine, paths: paths)
             await refresh()
             if selection == nil { selectBot(seeded.bot.id) }

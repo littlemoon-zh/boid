@@ -114,9 +114,8 @@ struct SlashComposer<Controls: View>: View {
         RunningShortcuts(preference: preference, running: steer != nil, command: visible || command != nil)
     }
 
-    private var toolbar: AnyLayout {
-        compact && steer != nil ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 8))
+    private func runningActions(_ shortcuts: RunningShortcuts) -> some View {
+        RunningActions(enabled: canSend, shortcuts: shortcuts) { submit(steering: $0 == .steer) }
     }
 
     var body: some View {
@@ -126,31 +125,32 @@ struct SlashComposer<Controls: View>: View {
                 .textFieldStyle(.plain).chatFont().lineLimit(lines...8)
                 .onSubmit { submit(steering: shortcuts?.enter == .steer) }
                 .padding(.horizontal, 3)
-            toolbar {
-                HStack(spacing: 8) {
-                    Button {
-                        if visible { dismiss() }
-                        else { focused = true; browsing = true; dismissed = false; index = 0 }
-                    } label: {
-                        Text(verbatim: "/").font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .frame(width: 19, height: 19)
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.muted.opacity(0.42)))
-                            .frame(width: 26, height: 28)
-                    }
-                    .accessibilityLabel("Slash commands").help("Slash commands")
-                    .buttonStyle(QuietButton(selected: visible)).disabled(blocked)
-                    .keyboardShortcut("/", modifiers: .command)
-                    controls()
-                    Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Button {
+                    if visible { dismiss() }
+                    else { focused = true; browsing = true; dismissed = false; index = 0 }
+                } label: {
+                    Text(verbatim: "/").font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .frame(width: 19, height: 19)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.muted.opacity(0.42)))
+                        .frame(width: 26, height: 28)
                 }
+                .accessibilityLabel("Slash commands").help("Slash commands")
+                .buttonStyle(QuietButton(selected: visible)).disabled(blocked)
+                .keyboardShortcut("/", modifiers: .command)
+                controls()
+                Spacer(minLength: 0)
                 if let shortcuts {
-                    RunningActions(enabled: canSend, shortcuts: shortcuts) { submit(steering: $0 == .steer) }
+                    if !compact { runningActions(shortcuts) }
                 } else {
                     SendButton(enabled: canSend || visible) { submit() }
                         .keyboardShortcut(.return, modifiers: .command)
                 }
             }
             .lineLimit(1)
+            if compact, let shortcuts {
+                runningActions(shortcuts).frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < 560 } action: { compact = $0 }
         .messageBox()

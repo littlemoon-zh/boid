@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import BoidCore
 import SwiftUI
 
 @main
@@ -14,6 +15,10 @@ struct BoidApp: App {
     }
 
     init() {
+        if DemoMode.isRequested(), ProcessInfo.processInfo.environment["BOID_SMOKE_TEST"] == "1" {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            return
+        }
         // `swift run BoidApp` starts a plain executable; make it a regular,
         // focusable app with a Dock icon and menu bar.
         NSApplication.shared.setActivationPolicy(.regular)

@@ -374,6 +374,22 @@ final class EndToEndBotTests: XCTestCase {
 }
 
 final class DemoModeTests: XCTestCase {
+    func testDemoNeverFallsBackToInstalledAgents() throws {
+        let paths = DemoMode.makePaths(environment: [:])
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        let tool = FakeCLI.productsDirectory.appendingPathComponent("fakeagent")
+        _ = try FakeCLI()
+        XCTAssertThrowsError(try DemoMode.environment(paths: paths, fakeagent: "fakeagent", base: [:]))
+        let env = try DemoMode.environment(paths: paths, fakeagent: "fakeagent",
+                                           base: ["PATH": "\(FakeCLI.productsDirectory.path):/usr/bin:/bin"])
+        let bin = paths.root.appendingPathComponent("bin")
+        XCTAssertEqual(env["PATH"], bin.path)
+        for name in ["claude", "codex", "agy"] {
+            let link = bin.appendingPathComponent(name)
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), tool.path)
+        }
+    }
+
     func testDemoModeFillsItselfAndTheBotAnswers() async throws {
         _ = try FakeCLI()  // skips if fakeagent is missing
         let paths = DemoMode.makePaths()

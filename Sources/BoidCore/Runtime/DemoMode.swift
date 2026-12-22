@@ -23,17 +23,24 @@ public enum DemoMode {
     /// Links `fakeagent` as claude, codex and agy in `paths.root/bin` and returns
     /// the environment every run needs (fake CLIs first on PATH, same data folder).
     public static func environment(paths: BoidPaths, fakeagent: String,
-                                   base: [String: String] = ShellEnvironment.current) throws -> [String: String] {
+                                   base: [String: String] = ProcessInfo.processInfo.environment) throws -> [String: String] {
         let bin = paths.root.appendingPathComponent("bin", isDirectory: true)
         let fm = FileManager.default
+        // A relative symlink breaks when launched from a throwaway directory.
+        // Resolve the fixture first and never search for real CLIs in demo mode.
+        let candidates = fakeagent.hasPrefix("/") ? [fakeagent] :
+            (base["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }.map { "\($0)/\(fakeagent)" }
+        guard let fixture = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: fakeagent])
+        }
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         for name in ["claude", "codex", "agy"] {
             let link = bin.appendingPathComponent(name)
             try? fm.removeItem(at: link)
-            try fm.createSymbolicLink(atPath: link.path, withDestinationPath: fakeagent)
+            try fm.createSymbolicLink(atPath: link.path, withDestinationPath: fixture)
         }
         return [
-            "PATH": bin.path + ":" + (base["PATH"] ?? "/usr/bin:/bin"),
+            "PATH": bin.path,
             "BOID_HOME": paths.root.path,
             "FAKEAGENT_DELAY": "0.15",
             "FAKEAGENT_DEMO": "1",

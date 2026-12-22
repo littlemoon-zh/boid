@@ -42,6 +42,8 @@ public actor SessionManager {
     private var starting: [String: Date] = [:]
     private var finalized: Set<String> = []
     private var nextInput: [String: QueuedInput] = [:]
+    private var pendingSteers: [String: Int] = [:]
+    private var waitingForSteers: [String: CheckedContinuation<Void, Never>] = [:]
     private var stopRequested: Set<String> = []
     private let onOutput: OutputHandler?
 
@@ -63,11 +65,13 @@ public actor SessionManager {
     }
 
     public init(store: BoidStore, paths: BoidPaths? = nil, boidctl: String = "boidctl",
+                baseEnvironment: [String: String] = [:],
                 adapters: [AgentKind: any AgentAdapter] = [:],
                 onOutput: OutputHandler? = nil) {
         self.store = store
         self.paths = paths
         self.boidctl = boidctl
+        self.baseEnvironment = baseEnvironment
         var all: [AgentKind: any AgentAdapter] = [:]
         for kind in AgentKind.allCases { all[kind] = adapters[kind] ?? kind.defaultAdapter() }
         self.adapters = all
@@ -376,6 +380,14 @@ public actor SessionManager {
               let connection = connections[sessionID] else { throw SessionManagerError.notActive }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        pendingSteers[sessionID, default: 0] += 1
+        defer {
+            pendingSteers[sessionID, default: 0] -= 1
+            if pendingSteers[sessionID] == 0 {
+                pendingSteers[sessionID] = nil
+                waitingForSteers.removeValue(forKey: sessionID)?.resume()
+            }
+        }
         try await connection.steer(text)
         try await store.send(from: Address.human, to: recipient, kind: .chat, body: text,
                              sessionID: recipient == sessionID ? sessionID : nil, delivery: .steer)
@@ -458,6 +470,16 @@ public actor SessionManager {
     // MARK: Event handling
 
     private func handle(_ sessionID: String, _ output: RunOutput) async {
+        // The native stream resolves outstanding receipts when it ends. Its
+        // single consumer must let accepted steers reach the mailbox before
+        // recording the final reply and dispatching the next queued input.
+        switch output {
+        case .event(.completed), .event(.rateLimited), .exited:
+            if pendingSteers[sessionID] != nil {
+                await withCheckedContinuation { waitingForSteers[sessionID] = $0 }
+            }
+        default: break
+        }
         onOutput?(sessionID, output)
         switch output {
         case .event(let event):
