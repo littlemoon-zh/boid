@@ -1,5 +1,12 @@
 import Foundation
 
+extension Bot {
+    func canWork(in projectID: String?, folder: String, paths: BoidPaths) -> Bool {
+        if let projectID { return projectIDs.contains(projectID) }
+        return paths.isRunFolder(folder)
+    }
+}
+
 /// Runs bots.
 ///
 /// A bot's conversation is a hidden session (kind `.bot`) of its own CLI, working
@@ -21,6 +28,7 @@ public actor BotEngine {
     private struct Delivery {
         let prompt: String
         let sourceID: String?
+        var messageID: Int64?
     }
     private var queue: [String: [Delivery]] = [:]
     private var sourceByBot: [String: String] = [:]
@@ -68,13 +76,26 @@ public actor BotEngine {
         return saved
     }
 
+    /// Steer only the active conversation. Keep work reports and the normal
+    /// message queue on their existing delivery path.
+    public func steer(botID: String, text: String) async throws {
+        guard let bot = try await store.bot(id: botID), let id = bot.sessionID,
+              runStart[botID] != nil, !preparing.contains(botID) else { throw SessionManagerError.notActive }
+        try await manager.steerCurrent(id, message: text, recipient: bot.address)
+        changesContinuation.yield(botID)
+    }
+
     /// You wrote to a bot.
     public func send(botID: String, text: String) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let bot = try await store.bot(id: botID) else { return }
-        try await store.send(from: Address.human, to: bot.address, kind: .chat, body: trimmed)
+        let message = try await store.send(from: Address.human, to: bot.address, kind: .chat, body: trimmed)
         changesContinuation.yield(botID)
-        try await deliver(Delivery(prompt: trimmed, sourceID: nil), to: bot)
+        try await deliver(Delivery(prompt: trimmed, sourceID: nil, messageID: message.id), to: bot)
+    }
+
+    public func queuedMessageIDs(_ botID: String) -> Set<Int64> {
+        Set((queue[botID] ?? []).compactMap(\.messageID))
     }
 
     /// True while the bot owes an answer: from a message (or event) until its
@@ -85,6 +106,12 @@ public actor BotEngine {
     /// and the chat must not keep saying "Thinking…" meanwhile.
     public func isBusy(_ botID: String) -> Bool {
         runStart[botID] != nil || preparing.contains(botID) || !(queue[botID] ?? []).isEmpty
+    }
+
+    // An empty set still means the bot is busy, with no waiting user messages.
+    func pendingDeliveries() -> [String: Set<Int64>] {
+        let ids = Set(runStart.keys).union(preparing).union(queue.keys)
+        return Dictionary(uniqueKeysWithValues: ids.filter(isBusy).map { ($0, queuedMessageIDs($0)) })
     }
 
     // MARK: Delivery
@@ -112,9 +139,8 @@ public actor BotEngine {
         try prepareFolders(for: bot)
         let workdir = paths.botWorkdir(bot.id).path
         let projects = try await store.projects()
-        try Instructions.writeBot(agent: bot.agent, content: try BotBrief.render(bot: bot, projects: projects,
-                                                                                    paths: paths, boidctl: boidctl),
-                                  workdir: workdir)
+        let brief = try BotBrief.render(bot: bot, projects: projects, paths: paths, boidctl: boidctl)
+        let changed = try Instructions.writeBot(agent: bot.agent, content: brief, workdir: workdir)
         let session: Session
         if let id = bot.sessionID, let existing = try await store.session(id: id), existing.agent == bot.agent {
             session = existing
@@ -132,7 +158,21 @@ public actor BotEngine {
         sourceByBot[bot.id] = delivery.sourceID
         runStart[bot.id] = try await store.events(sessionID: session.id).last?.id ?? 0
         do {
-            try await manager.start(sessionID: session.id, prompt: delivery.prompt)
+            var prompt = delivery.prompt
+            // Command expansion requires the slash at byte zero.
+            if changed, session.externalID != nil, ComposerCommand(prompt) != nil {
+                await manager.disconnectIdle(sessionID: session.id)
+            } else if changed, session.externalID != nil {
+                // Resumed CLIs may still have the previous instructions in context.
+                prompt = """
+                [boid update] Read \(bot.agent.instructionsFileName) again for your current instructions.
+                Standalone sessions are available without a project. For example, to delegate to Claude:
+                \(CommandSpec.quote(boidctl)) session new --by \(bot.id) --agent claude "<prompt>"
+
+                \(prompt)
+                """
+            }
+            try await manager.start(sessionID: session.id, prompt: prompt)
         } catch {
             // A launch failure already marked the session failed, and the bot
             // posts that; anything else would otherwise leave it "Thinking…".
@@ -148,11 +188,7 @@ public actor BotEngine {
     private func prepareFolders(for bot: Bot) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: paths.botWorkdir(bot.id), withIntermediateDirectories: true)
-        let memory = paths.botMemory(bot.id)
-        try fm.createDirectory(at: memory.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: memory.path) {
-            try "# \(bot.name)\n".write(to: memory, atomically: true, encoding: .utf8)
-        }
+        try fm.createDirectory(at: paths.botNotes(bot.id), withIntermediateDirectories: true)
     }
 
     // MARK: Watching sessions
@@ -169,8 +205,9 @@ public actor BotEngine {
               session.status.isFinished || session.status == .waitingHuman,
               session.status != .cancelled,
               let bot = try? await store.bot(id: botID),
-              let projectID = session.projectID, bot.projectIDs.contains(projectID) else { return }
-        let projectName = try? await store.project(id: projectID)?.name
+              bot.canWork(in: session.projectID, folder: session.workdir, paths: paths) else { return }
+        var projectName: String?
+        if let id = session.projectID { projectName = try? await store.project(id: id)?.name }
         let event = BotBrief.event(for: session, projectName: projectName)
         switch bot.alwaysOn ? bot.proactivity : .report {
         case .report:
@@ -191,9 +228,12 @@ public actor BotEngine {
     private func botSessionChanged(_ session: Session) async {
         let botID = session.startedBy
         if session.status.isFinished, let start = runStart[botID] {
-            runStart[botID] = nil
             let sourceID = sourceByBot.removeValue(forKey: botID)
+            // Reading attachments and posting to the mailbox both yield. Keep
+            // new commands queued until this answer is actually in the chat.
             await postAnswer(of: session, botID: botID, after: start, sourceID: sourceID)
+            runStart[botID] = nil
+            changesContinuation.yield(botID)
         }
         // Next queued message: only once the answer is posted and the CLI has
         // exited (a resumed run cannot start while the old process is alive).
@@ -204,9 +244,10 @@ public actor BotEngine {
               var waiting = queue[botID], !waiting.isEmpty, runStart[botID] == nil, !preparing.contains(botID) else { return }
         let next = waiting.removeFirst()
         queue[botID] = waiting
+        changesContinuation.yield(botID)
         if let id = next.sourceID {
-            guard let work = try? await store.session(id: id), let project = work.projectID,
-                  bot.projectIDs.contains(project) else {
+            guard let work = try? await store.session(id: id), work.botID == bot.id,
+                  bot.canWork(in: work.projectID, folder: work.workdir, paths: paths) else {
                 await botSessionChanged(session)
                 return
             }
@@ -229,12 +270,21 @@ public actor BotEngine {
 
     private func postAnswer(of session: Session, botID: String, after start: Int64, sourceID: String?) async {
         let events = (try? await store.events(sessionID: session.id, after: start)) ?? []
+        var screenshots: [Int64: [URL]] = [:]
+        if session.agent == .codex {
+            var config: String?
+            if let id = session.accountID { config = try? await store.account(id: id)?.configDir }
+            screenshots = CodexScreenshots.read(events: events, configDir: config, directory: paths.mediaDir)
+        }
         var texts: [String] = []
         var failure: String?
         var result = ""
         for stored in events {
             switch stored.event {
             case .text(let text): texts.append(text)
+            case .image(let url): texts.append("![](<\(url.absoluteString)>)")
+            case .toolUse:
+                for url in screenshots[stored.id] ?? [] { texts.append("![](<\(url.absoluteString)>)") }
             case .completed(let text, let isError, _): if isError { failure = text } else { result = text }
             case .rateLimited(let message, _): failure = message
             default: break
@@ -247,7 +297,6 @@ public actor BotEngine {
             _ = try? await store.send(from: bot.address, to: Address.human,
                                       kind: failure == nil ? .chat : .escalate, body: body, sessionID: sourceID)
         }
-        changesContinuation.yield(botID)
     }
 }
 
@@ -256,11 +305,10 @@ public enum BotBrief {
     public static func render(bot: Bot, projects: [Project], paths: BoidPaths, boidctl: String) throws -> String {
         let mine = projects.filter { bot.projectIDs.contains($0.id) }
         let projectLines = mine.isEmpty
-            ? "- (none yet: you cannot open sessions until the user gives you a project)"
+            ? "- No project folders assigned. Standalone sessions are available."
             : mine.map { "- \($0.name): \($0.path) · default \($0.defaultAgent.rawValue)"
                 + ($0.defaultEffort.map { " · effort \($0.rawValue)" } ?? "") }.joined(separator: "\n")
-        let global = (try? String(contentsOf: paths.globalMemory, encoding: .utf8)) ?? ""
-        let own = (try? String(contentsOf: paths.botMemory(bot.id), encoding: .utf8)) ?? ""
+        let memory = WorkspaceMemory.Context(paths: paths, botID: bot.id)
         let rule: String
         switch bot.proactivity {
         case .report:
@@ -268,16 +316,14 @@ public enum BotBrief {
         case .suggest:
             rule = "Suggest. When you see work worth doing, propose it in one or two lines and ask. Open a session only after the user agrees."
         case .act:
-            rule = "Act. You may open sessions in your projects without asking when it clearly helps, then say what you started and why."
+            rule = "Act. You may open standalone sessions or sessions in assigned projects without asking when it clearly helps, then say what you started and why."
         }
         let ctl = CommandSpec.quote(boidctl)
         return """
         # You are \(bot.name), a bot in boid
 
-        boid is an agent development environment on the user's Mac. The user works in projects;
-        each project has sessions, and each session is one Claude Code, Codex or Antigravity run
-        with its own model and thinking effort. You are a long-lived assistant next to that work:
-        you talk with the user here and open or watch sessions for them.
+        You coordinate Claude Code, Codex and Antigravity sessions on the user's Mac.
+        Sessions can run independently or in an assigned project. Each has its own model and thinking effort.
 
         ## Personality and standing instructions
         \(bot.soul.isEmpty ? "(none yet)" : bot.soul)
@@ -290,27 +336,21 @@ public enum BotBrief {
         \(projectLines)
 
         ## Opening and following sessions
-        Run these with your shell tool. Keep prompts self-contained: the session does not see this chat.
-        - Open: \(ctl) session new --project <name> --by \(bot.id) [--agent claude|codex|antigravity] [--model M] [--effort low|medium|high|xhigh|max|ultra] [--isolation worktree] [--title T] "<prompt>"
-          When independent workers edit the same Git repository in parallel, use --isolation worktree.
-          Leave out agent, model and effort to use the project's defaults. Pick a cheaper model or
-          lower effort for small jobs and a higher one for hard ones.
+        Use your shell tool. Make each prompt self-contained because workers cannot see this chat.
+        - For research, writing, planning or other tasks that need no project files, open a standalone session.
+          No project is required. Do not ask the user to assign one. An explicit request to start a session is approval.
+          Example for Claude: \(ctl) session new --by \(bot.id) --agent claude "<prompt>"
+          Each standalone session gets its own folder and global memory. Use the requested agent.
+        - For work that needs a project, use --project only with a project listed above.
+          If the requested project is missing, ask for access. Never substitute a different folder.
+          Use --isolation worktree only for a Git project. Projects supply their own defaults.
+        - Options: \(ctl) session new --by \(bot.id) [--project <name>] [--agent claude|codex|antigravity] [--model M] [--effort low|medium|high|xhigh|max|ultra] [--title T] "<prompt>"
         - List: \(ctl) sessions [--project <name>]
+        - Read project defaults: \(ctl) project config --project <name>. Only when the user asks, use project set to change them.
         - Read what a session did: \(ctl) events <session-id>
         boid starts the session within a few seconds and tells you when it finishes or needs the user.
 
-        ## Memory
-        Memory is plain Markdown under \(paths.memoryDir.path):
-        - global/user.md: facts about the user. Everyone reads it. Add to it only when the user tells you something about themselves.
-        - bots/\(bot.id)/MEMORY.md: your own notes. Keep it short; edit it freely.
-        - Project notes are supplied directly to workers by boid. Leave those files to the user.
-        Never read or write another bot's folder; ask that bot instead.
-
-        ## What you remember about the user
-        \(global.isEmpty ? "(nothing yet)" : global)
-
-        ## Your notes
-        \(own.isEmpty ? "(nothing yet)" : own)
+        \(memory.guide(permission: .full))
 
         Answer in the user's language, briefly, results first.
         """
@@ -345,10 +385,13 @@ public enum BotBrief {
 
 extension Instructions {
     /// Writes a bot's whole brief into its instructions file (the bot folder is boid's own).
-    static func writeBot(agent: AgentKind, content: String, workdir: String) throws {
+    static func writeBot(agent: AgentKind, content: String, workdir: String) throws -> Bool {
         let url = URL(fileURLWithPath: workdir).appendingPathComponent(agent.instructionsFileName)
         try FileManager.default.createDirectory(atPath: workdir, withIntermediateDirectories: true)
-        try merge(existing: (try? String(contentsOf: url, encoding: .utf8)) ?? "", block: content)
-            .write(to: url, atomically: true, encoding: .utf8)
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let updated = merge(existing: existing, block: content)
+        guard existing != updated else { return false }
+        try updated.write(to: url, atomically: true, encoding: .utf8)
+        return true
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Everything needed to open a session. Built from a project's defaults, then
 /// adjusted by the person (or bot) opening it.
-public struct NewSession: Sendable, Equatable {
+public struct NewSession: Codable, Sendable, Equatable {
     public var project: Project?
     public var title: String
     public var prompt: String
@@ -34,10 +34,14 @@ public struct NewSession: Sendable, Equatable {
         self.workdir = workdir
     }
 
-    /// A draft pre-filled from the project's defaults.
-    public static func defaults(for project: Project, prompt: String = "", title: String? = nil,
+    /// A standalone draft uses its own folder and has no project defaults.
+    public static func defaults(for project: Project?, prompt: String = "", title: String? = nil,
                                 startedBy: String = Address.you) -> NewSession {
-        NewSession(project: project, title: title ?? Self.title(from: prompt), prompt: prompt,
+        guard let project else {
+            return NewSession(project: nil, title: title ?? Self.title(from: prompt), prompt: prompt,
+                              agent: .claudeCode, startedBy: startedBy)
+        }
+        return NewSession(project: project, title: title ?? Self.title(from: prompt), prompt: prompt,
                    agent: project.defaultAgent, model: project.defaultModel,
                    effort: project.defaultEffort?.clamped(to: project.defaultAgent, model: project.defaultModel),
                    permission: project.defaultPermission, isolation: project.defaultIsolation,

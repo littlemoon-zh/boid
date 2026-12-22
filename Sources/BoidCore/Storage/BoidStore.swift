@@ -12,6 +12,12 @@ public enum StoreError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+public struct QueuedInput: Codable, Identifiable, Sendable, Equatable {
+    public let id: Int64
+    public let sessionID: String
+    public let body: String
+}
+
 /// A stored event of one session.
 public struct StoredEvent: Sendable, Identifiable, Equatable {
     public var id: Int64
@@ -22,14 +28,17 @@ public struct StoredEvent: Sendable, Identifiable, Equatable {
 
 /// All runtime state, behind one actor so SQLite is only touched serially.
 public actor BoidStore {
-    private let db: Database
+    let db: Database
+    var runtimeID: String?
+    private let paths: BoidPaths?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    public init(path: String) throws {
+    public init(path: String, paths: BoidPaths? = nil) throws {
         let db = try Database(path: path)
         try Schema.migrate(db)
         self.db = db
+        self.paths = paths
     }
 
     /// A throwaway store for tests and previews.
@@ -69,32 +78,35 @@ public actor BoidStore {
     // MARK: Sessions
 
     @discardableResult
-    public func createSession(goalID: String?, title: String, agent: AgentKind, workdir: String,
+    public func createSession(id: String = UUID().uuidString, goalID: String?, title: String, agent: AgentKind, workdir: String,
                               model: String? = nil, accountID: String? = nil,
                               specPath: String? = nil, projectID: String? = nil, effort: Effort? = nil,
                               permission: PermissionLevel = .edit, startedBy: String = Address.you,
                               branch: String? = nil, kind: SessionKind = .work,
                               pendingPrompt: String? = nil) throws -> Session {
-        let session = Session(goalID: goalID, title: title, agent: agent, model: model,
+        let session = Session(id: id, goalID: goalID, title: title, agent: agent, model: model,
                               accountID: accountID, workdir: workdir, specPath: specPath,
                               projectID: projectID, effort: effort, permission: permission,
                               startedBy: startedBy, branch: branch, kind: kind, pendingPrompt: pendingPrompt)
-        try db.run(
-            """
-            INSERT INTO sessions (id, goal_id, title, agent, model, account_id, status, summary, workdir,
-                                  external_id, spec_path, result_path, attempts, created_at, updated_at,
-                                  project_id, effort, permission, started_by, branch, kind, pending_prompt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [.text(session.id), .optional(session.goalID), .text(session.title), .text(session.agent.rawValue),
-             .optional(session.model), .optional(session.accountID), .text(session.status.rawValue),
-             .text(session.summary), .text(session.workdir), .optional(session.externalID),
-             .optional(session.specPath), .optional(session.resultPath), .integer(Int64(session.attempts)),
-             .date(session.createdAt), .date(session.updatedAt),
-             .optional(session.projectID), .optional(session.effort?.rawValue), .text(session.permission.rawValue),
-             .text(session.startedBy), .optional(session.branch), .text(session.kind.rawValue),
-             .optional(session.pendingPrompt)]
-        )
+        try db.transaction {
+            try db.run(
+                """
+                INSERT INTO sessions (id, goal_id, title, agent, model, account_id, status, summary, workdir,
+                                      external_id, spec_path, result_path, attempts, created_at, updated_at,
+                                      project_id, effort, permission, started_by, branch, kind, pending_prompt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [.text(session.id), .optional(session.goalID), .text(session.title), .text(session.agent.rawValue),
+                 .optional(session.model), .optional(session.accountID), .text(session.status.rawValue),
+                 .text(session.summary), .text(session.workdir), .optional(session.externalID),
+                 .optional(session.specPath), .optional(session.resultPath), .integer(Int64(session.attempts)),
+                 .date(session.createdAt), .date(session.updatedAt),
+                 .optional(session.projectID), .optional(session.effort?.rawValue), .text(session.permission.rawValue),
+                 .text(session.startedBy), .optional(session.branch), .text(session.kind.rawValue),
+                 .optional(session.pendingPrompt)]
+            )
+            if pendingPrompt == nil { try recordRuntimeOwner(id) }
+        }
         return session
     }
 
@@ -117,6 +129,12 @@ public actor BoidStore {
                      [.text(projectID)]).map(Self.session(from:))
     }
 
+    /// Current private conversations, separate from sidebar and history entries.
+    public func botSessions() throws -> [Session] {
+        try db.query("SELECT * FROM sessions WHERE kind = 'bot' AND id IN (SELECT session_id FROM bots)")
+            .map(Self.session(from:))
+    }
+
     /// Sessions queued by `boidctl session new` that the app has not started yet.
     public func queuedSessions() throws -> [Session] {
         try db.query("SELECT * FROM sessions WHERE status = 'pending' AND pending_prompt IS NOT NULL ORDER BY created_at")
@@ -136,9 +154,13 @@ public actor BoidStore {
 
     /// Only the process that removed the pending prompt may start it.
     func claimQueued(_ id: String) throws -> Bool {
-        try db.run("UPDATE sessions SET pending_prompt = NULL WHERE id = ? AND status = 'pending' AND pending_prompt IS NOT NULL",
-                   [.text(id)])
-        return db.changes == 1
+        try db.transaction {
+            try db.run("UPDATE sessions SET pending_prompt = NULL WHERE id = ? AND status = 'pending' AND pending_prompt IS NOT NULL",
+                       [.text(id)])
+            guard db.changes == 1 else { return false }
+            try recordRuntimeOwner(id)
+            return true
+        }
     }
 
     public func clearPendingPrompt(_ id: String) throws {
@@ -193,27 +215,32 @@ public actor BoidStore {
     }
 
     public func project(id: String) throws -> Project? {
-        try db.query("SELECT * FROM projects WHERE id = ?", [.text(id)]).first.map(Self.project(from:))
+        try db.query("SELECT * FROM projects WHERE id = ?", [.text(id)]).first.map(project(from:))
     }
 
     public func project(path: String) throws -> Project? {
-        try db.query("SELECT * FROM projects WHERE path = ?", [.text(path)]).first.map(Self.project(from:))
+        try db.query("SELECT * FROM projects WHERE path = ?", [.text(path)]).first.map(project(from:))
     }
 
     /// Finds a project by id, name or path.
     public func project(named key: String) throws -> Project? {
         if let byID = try project(id: key) { return byID }
         if let byName = try db.query("SELECT * FROM projects WHERE name = ? ORDER BY created_at", [.text(key)]).first {
-            return Self.project(from: byName)
+            return project(from: byName)
         }
         return try project(path: URL(fileURLWithPath: key).standardizedFileURL.path)
     }
 
     public func projects() throws -> [Project] {
-        try db.query("SELECT * FROM projects ORDER BY name COLLATE NOCASE").map(Self.project(from:))
+        try db.query("SELECT * FROM projects ORDER BY name COLLATE NOCASE").map(project(from:))
     }
 
     public func updateProject(_ project: Project) throws {
+        guard let current = try self.project(id: project.id) else { throw StoreError.notFound(project.id) }
+        guard try updateProject(project, replacing: current) else { throw CocoaError(.fileWriteFileExists) }
+    }
+
+    private func updateProjectRow(_ project: Project) throws {
         try db.run(
             """
             UPDATE projects SET name = ?, default_agent = ?, default_model = ?, default_effort = ?,
@@ -224,6 +251,33 @@ public actor BoidStore {
              .text(project.defaultIsolation.rawValue), .text(project.id)]
         )
         if db.changes == 0 { throw StoreError.notFound(project.id) }
+    }
+
+    /// Avoid clobbering a simultaneous change from Project Settings or another CLI.
+    public func updateProject(_ updated: Project, replacing original: Project) throws -> Bool {
+        if let file = paths?.defaultsFile(original) {
+            return try file.withLock {
+                guard updated.id == original.id, try project(id: original.id) == original else { return false }
+                // The database contains the original defaults for projects with no override.
+                // A partial or invalid user edit must not be silently overwritten.
+                _ = try file.read()
+                if ProjectDefaults(updated) != ProjectDefaults(original) {
+                    try file.write(ProjectDefaults(updated))
+                }
+                if updated.name != original.name || updated.defaultIsolation != original.defaultIsolation ||
+                    updated.defaultPermission != original.defaultPermission.supported(by: updated.defaultAgent) {
+                    try db.run("UPDATE projects SET name = ?, default_permission = ?, default_isolation = ? WHERE id = ?",
+                               [.text(updated.name), .text(updated.defaultPermission.rawValue),
+                                .text(updated.defaultIsolation.rawValue), .text(original.id)])
+                }
+                return true
+            }
+        }
+        return try db.transaction {
+            guard updated.id == original.id, try project(id: original.id) == original else { return false }
+            try updateProjectRow(updated)
+            return true
+        }
     }
 
     /// Forgets a project. Its sessions stay, without a project.
@@ -284,6 +338,17 @@ public actor BoidStore {
     /// Changes a session's status, enforcing the state machine.
     @discardableResult
     public func setStatus(_ id: String, _ status: SessionStatus, summary: String? = nil) throws -> Session {
+        try db.transaction {
+            let updated = try updateStatus(id, status, summary: summary)
+            if status == .running { try recordRuntimeOwner(id) }
+            if status.isFinished {
+                try db.run("DELETE FROM runtime_owners WHERE session_id = ?", [.text(id)])
+            }
+            return updated
+        }
+    }
+
+    private func updateStatus(_ id: String, _ status: SessionStatus, summary: String?) throws -> Session {
         guard let current = try session(id: id) else { throw StoreError.notFound(id) }
         guard current.status.canTransition(to: status) else {
             throw StoreError.invalidTransition(from: current.status, to: status)
@@ -332,6 +397,18 @@ public actor BoidStore {
         return db.lastInsertRowID
     }
 
+    func lastClaudeCost(sessionID: String) throws -> Double? {
+        let rows = try db.query("""
+            SELECT payload FROM session_events
+            WHERE session_id = ? AND kind = 'completed' ORDER BY id DESC LIMIT 1
+            """, [.text(sessionID)])
+        guard let json = rows.first?.string("payload"),
+              case .completed(_, _, let usage) = try decoder.decode(AgentEvent.self, from: Data(json.utf8)) else {
+            return nil
+        }
+        return usage?.cumulativeCostUSD ?? usage?.costUSD
+    }
+
     public func events(sessionID: String, after lastID: Int64 = 0) throws -> [StoredEvent] {
         try db.query("SELECT * FROM session_events WHERE session_id = ? AND id > ? ORDER BY id",
                      [.text(sessionID), .integer(lastID)]).compactMap { row in
@@ -339,6 +416,44 @@ public actor BoidStore {
                   let event = try? decoder.decode(AgentEvent.self, from: Data(payload.utf8)) else { return nil }
             return StoredEvent(id: Int64(row.int("id") ?? 0), sessionID: sessionID,
                                event: event, createdAt: row.date("created_at") ?? Date())
+        }
+    }
+
+    // MARK: Per-session FIFO
+
+    func nextQueuedInput(_ sessionID: String) throws -> QueuedInput? {
+        try queuedInputs(sessionID, limit: 1).first
+    }
+
+    public func queuedInputs(_ sessionID: String) throws -> [QueuedInput] {
+        try queuedInputs(sessionID, limit: -1)
+    }
+
+    private func queuedInputs(_ sessionID: String, limit: Int64) throws -> [QueuedInput] {
+        try db.query("SELECT id, body FROM queued_inputs WHERE session_id = ? ORDER BY id LIMIT ?",
+                     [.text(sessionID), .integer(limit)])
+            .map { QueuedInput(id: Int64($0.int("id") ?? 0), sessionID: sessionID, body: $0.string("body") ?? "") }
+    }
+
+    func enqueue(_ body: String, for sessionID: String) throws {
+        try db.run("INSERT INTO queued_inputs (session_id, body) VALUES (?, ?)", [.text(sessionID), .text(body)])
+    }
+
+    @discardableResult
+    func removeInput(_ input: QueuedInput) throws -> Bool {
+        try db.run("DELETE FROM queued_inputs WHERE id = ? AND session_id = ?",
+                   [.integer(input.id), .text(input.sessionID)])
+        return db.changes == 1
+    }
+
+    /// Recheck the head under the write lock. A removed or already claimed
+    /// message must never be sent from a stale snapshot.
+    func dispatchInput(_ input: QueuedInput) throws -> Bool {
+        try db.transaction {
+            guard try nextQueuedInput(input.sessionID) == input, try removeInput(input) else { return false }
+            try send(from: Address.human, to: input.sessionID, kind: .chat, body: input.body,
+                     sessionID: input.sessionID)
+            return true
         }
     }
 
@@ -404,20 +519,17 @@ public actor BoidStore {
     }
 
     public func setAccountState(_ id: String, _ state: AccountState, cooldownUntil: Date? = nil) throws {
-        try db.run("UPDATE accounts SET state = ?, cooldown_until = ? WHERE id = ?",
+        try db.run("UPDATE accounts SET state = ?, cooldown_until = ? WHERE id = ? AND removed = 0",
                    [.text(state.rawValue), .optionalDate(cooldownUntil), .text(id)])
         if db.changes == 0 { throw StoreError.notFound(id) }
     }
 
     /// Picks an account for a new session: not paused, not cooling (or cooled down
     /// by `now`), highest priority first, then fewest active sessions.
-    public func pickAccount(for agent: AgentKind, now: Date = Date()) throws -> Account? {
+    public func pickAccount(for agent: AgentKind, now: Date = Date(), excluding: String? = nil,
+                            requiringDirectory: Bool = false) throws -> Account? {
         let candidates = try accounts(agent: agent).filter { account in
-            switch account.state {
-            case .available: return true
-            case .paused: return false
-            case .cooling: return (account.cooldownUntil ?? .distantFuture) <= now
-            }
+            account.id != excluding && account.isAvailable(at: now) && (!requiringDirectory || account.directoryExists)
         }
         guard !candidates.isEmpty else { return nil }
         let active = try db.query(
@@ -474,8 +586,8 @@ public actor BoidStore {
                 pendingPrompt: row.string("pending_prompt"))
     }
 
-    private static func project(from row: Row) -> Project {
-        Project(id: row.string("id") ?? "",
+    private func project(from row: Row) -> Project {
+        var project = Project(id: row.string("id") ?? "",
                 name: row.string("name") ?? "",
                 path: row.string("path") ?? "",
                 defaultAgent: AgentKind(rawValue: row.string("default_agent") ?? "") ?? .claudeCode,
@@ -484,6 +596,9 @@ public actor BoidStore {
                 defaultPermission: PermissionLevel(rawValue: row.string("default_permission") ?? "") ?? .edit,
                 defaultIsolation: Isolation(rawValue: row.string("default_isolation") ?? "") ?? .folder,
                 createdAt: row.date("created_at") ?? Date())
+        // An incomplete JSON edit must not make the entire sidebar disappear.
+        if let defaults = try? paths?.defaultsFile(project).read() { defaults.apply(to: &project) }
+        return project
     }
 
     private static func bot(from row: Row) -> Bot {
@@ -512,7 +627,7 @@ public actor BoidStore {
     }
 
     private static func account(from row: Row) -> Account {
-        Account(id: row.string("id") ?? "",
+        var account = Account(id: row.string("id") ?? "",
                 agent: AgentKind(rawValue: row.string("agent") ?? "") ?? .claudeCode,
                 name: row.string("name") ?? "",
                 configDir: row.string("config_dir") ?? "",
@@ -520,5 +635,7 @@ public actor BoidStore {
                 cooldownUntil: row.date("cooldown_until"),
                 priority: row.int("priority") ?? 0,
                 createdAt: row.date("created_at") ?? Date())
+        account.removed = row.int("removed") == 1 ? true : nil
+        return account
     }
 }

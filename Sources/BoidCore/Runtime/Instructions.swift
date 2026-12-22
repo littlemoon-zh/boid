@@ -47,24 +47,43 @@ public enum Instructions {
 /// Where boid keeps its files.
 public struct BoidPaths: Sendable {
     public let root: URL
+    public let memoryDir: URL
 
-    public init(root: URL) {
+    /// Explicit roots (including demos and tests) stay self-contained.
+    public init(root: URL, memoryDir: URL? = nil) {
         self.root = root
+        self.memoryDir = memoryDir ?? root.appendingPathComponent("memory", isDirectory: true)
     }
 
-    /// `$BOID_HOME`, or `~/Library/Application Support/boid` on macOS
-    /// (`~/.local/share/boid` on Linux).
+    /// Keep the runtime database where installed versions expect it. Personal
+    /// Markdown belongs to the user, independent of the current working folder.
     public static func `default`() -> BoidPaths {
-        if let custom = ProcessInfo.processInfo.environment["BOID_HOME"], !custom.isEmpty {
-            return BoidPaths(root: URL(fileURLWithPath: custom, isDirectory: true))
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? home.appendingPathComponent(".local/share")
+        let env = ProcessInfo.processInfo.environment
+        let custom = env["BOID_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        // Agent account isolation may change HOME. Child helpers inherit both roots.
+        if let custom, let memory = env["BOID_MEMORY_DIR"], memory.hasPrefix("/") {
+            return BoidPaths(root: custom, memoryDir: URL(fileURLWithPath: memory, isDirectory: true))
         }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/share")
-        return BoidPaths(root: base.appendingPathComponent("boid", isDirectory: true))
+        return profile(home: home, support: support, override: custom)
+    }
+
+    static func profile(home: URL, support: URL, override: URL?) -> BoidPaths {
+        let standard = support.appendingPathComponent("boid", isDirectory: true)
+        let local = support.appendingPathComponent("boid-local", isDirectory: true)
+        let root = (override ?? standard).standardizedFileURL
+        let directory: String
+        switch root.path {
+        case standard.standardizedFileURL.path: directory = ".boid/memory"
+        case local.standardizedFileURL.path: directory = ".boid/local/memory"
+        default: return BoidPaths(root: root)
+        }
+        return BoidPaths(root: root, memoryDir: home.appendingPathComponent(directory, isDirectory: true))
     }
 
     public var database: URL { root.appendingPathComponent("boid.sqlite") }
-    public var memoryDir: URL { root.appendingPathComponent("memory", isDirectory: true) }
     public var runsDir: URL { root.appendingPathComponent("runs", isDirectory: true) }
     public var accountsDir: URL { root.appendingPathComponent("accounts", isDirectory: true) }
     /// Each bot's own working folder (its instructions file lives there).
@@ -72,15 +91,16 @@ public struct BoidPaths: Sendable {
     /// Git worktrees for sessions that asked for their own.
     public var worktreesDir: URL { root.appendingPathComponent("worktrees", isDirectory: true) }
 
-    /// Memory layout, shared by every agent:
-    ///   memory/global/user.md            facts about you, read by everyone
-    ///   memory/bots/<bot id>/MEMORY.md   one bot's own notes
-    ///   memory/projects/<project id>/PROJECT.md facts about one project
-    public var globalMemory: URL { memoryDir.appendingPathComponent("global/user.md") }
-    public func botMemory(_ botID: String) -> URL { memoryDir.appendingPathComponent("bots/\(botID)/MEMORY.md") }
-    public func projectMemory(_ project: Project) -> URL {
-        memoryDir.appendingPathComponent("projects/\(project.id)/PROJECT.md")
+    public var globalNotes: URL { memoryDir.appendingPathComponent("global", isDirectory: true) }
+    public func botNotes(_ id: String) -> URL { memoryDir.appendingPathComponent("bots/\(id)", isDirectory: true) }
+    public func projectNotes(_ project: Project) -> URL {
+        memoryDir.appendingPathComponent("projects/\(project.id)", isDirectory: true)
     }
+
+    // Previous single-file stores are still readable as ordinary entries.
+    public var globalMemory: URL { globalNotes.appendingPathComponent("user.md") }
+    public func botMemory(_ id: String) -> URL { botNotes(id).appendingPathComponent("MEMORY.md") }
+    public func projectMemory(_ project: Project) -> URL { projectNotes(project).appendingPathComponent("PROJECT.md") }
     public func botWorkdir(_ botID: String) -> URL { botsDir.appendingPathComponent(botID, isDirectory: true) }
 
     /// Default working directory for a session that has no project folder.
@@ -88,15 +108,63 @@ public struct BoidPaths: Sendable {
         runsDir.appendingPathComponent(id, isDirectory: true)
     }
 
+    /// A deleted project also has a nil project ID. Only folders created under
+    /// runs/ are eligible for standalone delegation.
+    public func isRunFolder(_ path: String) -> Bool {
+        let folder = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        guard UUID(uuidString: folder.lastPathComponent) != nil,
+              folder.deletingLastPathComponent().path == runsDir.standardizedFileURL.path else { return false }
+        return (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true
+    }
+
     public func createDirectories() throws {
-        for dir in [root, memoryDir, runsDir, accountsDir, botsDir, worktreesDir] {
+        for dir in [root, runsDir, accountsDir, botsDir, worktreesDir] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
+        try FileManager.default.createDirectory(at: memoryDir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try importLegacyNotes()
+        try FileManager.default.createDirectory(at: globalNotes, withIntermediateDirectories: true)
+    }
+
+    /// Import only known Markdown notes once. Keep originals for older builds,
+    /// never overwrite an existing note, and never resurrect a deleted note.
+    private func importLegacyNotes() throws {
+        let old = root.appendingPathComponent("memory", isDirectory: true)
+        let marker = memoryDir.appendingPathComponent(".imported-v1")
+        let fm = FileManager.default
+        guard old.standardizedFileURL.path != memoryDir.standardizedFileURL.path,
+              !fm.fileExists(atPath: marker.path), fm.fileExists(atPath: old.path),
+              try old.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { return }
+
+        func copy(_ source: URL, relative: String) throws {
+            let destination = memoryDir.appendingPathComponent(relative)
+            guard !fm.fileExists(atPath: destination.path), fm.fileExists(atPath: source.path),
+                  try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return }
+            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            do { try fm.copyItem(at: source, to: destination) }
+            catch CocoaError.fileWriteFileExists { /* Another Boid process imported it. */ }
+        }
+
+        let global = old.appendingPathComponent("global")
+        if fm.fileExists(atPath: global.path), try global.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+            try copy(global.appendingPathComponent("user.md"), relative: "global/user.md")
+        }
+        for (group, filename) in [("projects", "PROJECT.md"), ("bots", "MEMORY.md")] {
+            let parent = old.appendingPathComponent(group)
+            guard fm.fileExists(atPath: parent.path),
+                  try parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+            let folders = try fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isDirectoryKey])
+            for folder in folders where try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                try copy(folder.appendingPathComponent(filename), relative: "\(group)/\(folder.lastPathComponent)/\(filename)")
+            }
+        }
+        try Data().write(to: marker, options: .atomic)
     }
 
     /// Opens the store at the default location, creating folders as needed.
     public func openStore() throws -> BoidStore {
         try createDirectories()
-        return try BoidStore(path: database.path)
+        return try BoidStore(path: database.path, paths: self)
     }
 }

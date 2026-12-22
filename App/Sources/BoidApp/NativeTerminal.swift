@@ -37,8 +37,7 @@ final class NativeTerminal: NSWindowController, NSWindowDelegate, LocalProcessTe
         window.contentView = container
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(terminal)
-        var env = ShellEnvironment.current
-        env.merge(command.environment) { _, new in new }
+        let env = ShellEnvironment.applying(command.environment, to: ShellEnvironment.current)
         terminal.startProcess(executable: command.executable, args: command.arguments,
                               environment: env.map { "\($0.key)=\($0.value)" }, currentDirectory: command.workdir)
     }
@@ -99,6 +98,7 @@ extension AppModel {
 
     var canOpenTerminal: Bool {
         guard !isDemo else { return false }
+        if let key = terminalKey, modelSource(for: key.agent, session: selectedSession).blocked { return false }
         if let session = selectedSession {
             return session.externalID?.isEmpty == false && session.status != .running && !sending.contains(session.id)
         }
@@ -115,23 +115,61 @@ extension AppModel {
     func openTerminal() {
         guard let selection = terminalKey, canOpenTerminal else { return }
         if let existing = terminals[selection] { existing.window?.makeKeyAndOrderFront(nil); return }
-        let spec: CommandSpec
+        let profile = modelSource(for: selection.agent, session: selectedSession)
+        if let folder = profile.configDir, !FileManager.default.fileExists(atPath: folder) {
+            errorMessage = String(localized: "Folder missing")
+            return
+        }
+        var spec: CommandSpec
+        let permission: PermissionLevel
         let title: String
         if let session = selectedSession, let id = session.externalID {
-            let directory = accounts.first { $0.id == session.accountID && $0.agent == session.agent }?.configDir
+            permission = session.permission
             spec = session.agent.terminalCommand(workdir: session.workdir, model: session.model, effort: session.effort,
-                                                 permission: session.permission, externalID: id, configDir: directory)
+                                                 permission: session.permission, externalID: id, configDir: profile.configDir)
+            spec.environment["BOID_SESSION_ID"] = session.id
             title = session.agent.displayName + " · " + (session.agent == .antigravity
                 ? String(localized: "Resumed session") : String(localized: "Conversation copy"))
         } else if let draft = selectedDraft {
             let options = draft.options
-            spec = options.agent.terminalCommand(workdir: draft.source?.workdir ?? draft.project.path, model: options.model,
+            permission = options.permission
+            let folder = draft.source?.workdir ?? draft.project?.path ?? paths.workdir(forSession: draft.id.uuidString).path
+            if draft.project == nil && draft.source == nil {
+                do { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
+                catch { errorMessage = error.localizedDescription; return }
+            }
+            spec = options.agent.terminalCommand(workdir: folder, model: options.model,
                                                  effort: options.effort, permission: options.permission,
-                                                 externalID: nil, configDir: nil)
-            title = options.agent.displayName + " · " + draft.project.name
+                                                 externalID: nil, configDir: profile.configDir)
+            spec.environment["BOID_SESSION_ID"] = ""
+            spec.environment["BOID_DRAFT_PROJECT"] = draft.project?.id ?? ""
+            spec.environment["BOID_DRAFT_PERMISSION"] = permission.rawValue
+            title = options.agent.displayName + " · " + (draft.project?.name ?? String(localized: "No Project"))
         } else { return }
-        terminals[selection] = NativeTerminal(command: spec, title: title) { [weak self] in
-            self?.terminals.removeValue(forKey: selection)
+        spec.environment["BOIDCTL"] = Self.boidctlPath()
+        spec.environment["BOID_HOME"] = paths.root.path
+        spec.environment["BOID_MEMORY_DIR"] = paths.memoryDir.path
+        let context = WorkspaceMemory.Context(paths: paths, project: selectedProject)
+        Task { [weak self] in
+            if selection.agent == .antigravity, case .session(let id) = selection.selection {
+                await self?.releaseIdleSession(id)
+            }
+            let instructions = selection.agent == .codex
+                ? await CLIReader.codexInstructions(configDir: spec.environment["CODEX_HOME"], cwd: spec.workdir)
+                : ""
+            guard let self, terminalKey == selection, canOpenTerminal, terminals[selection] == nil,
+                  profile == modelSource(for: selection.agent, session: selectedSession) else { return }
+            do {
+                let rules = try context.attach(to: &spec, agent: selection.agent, permission: permission,
+                                               codexInstructions: instructions)
+                if instructions == nil {
+                    errorMessage = String(localized: "Couldn’t read Codex settings. This terminal keeps its own instructions. Boid memory paths are available in the environment.")
+                }
+                terminals[selection] = NativeTerminal(command: spec, title: title) { [weak self] in
+                    withExtendedLifetime(rules) {}
+                    self?.terminals.removeValue(forKey: selection)
+                }
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 

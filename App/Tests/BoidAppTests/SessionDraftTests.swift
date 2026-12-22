@@ -14,6 +14,26 @@ struct SessionDraftTests {
         body(SessionModelPreferences(defaults: defaults))
     }
 
+    @Test func standaloneDraftKeepsTextAndModelWhenMovingBetweenFolders() {
+        withPreferences { prefs in
+            let draft = SessionDraft(project: nil, preferences: prefs)
+            #expect(draft.project == nil && !draft.canIsolate)
+            draft.options.prompt = "Research color science"
+            draft.chooseModel("opus", effort: .xhigh)
+            draft.options.startedBy = "general"
+            var repo = project
+            repo.defaultPermission = .readOnly
+            draft.changeProject(to: repo)
+            #expect(draft.options.permission == .readOnly)
+            #expect(draft.options.startedBy == Address.you)
+            draft.options.isolation = .worktree
+            draft.changeProject(to: nil)
+            #expect(draft.options.project == nil && draft.options.isolation == .folder)
+            #expect(draft.options.model == "opus" && draft.options.effort == .xhigh)
+            #expect(draft.options.preparedForSend()?.prompt == "Research color science")
+        }
+    }
+
     @Test func remembersIndependentPairsBeforeSending() {
         withPreferences { prefs in
             let draft = SessionDraft(project: project, preferences: prefs)

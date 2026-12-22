@@ -6,37 +6,51 @@ import Observation
 struct ModelSource: Hashable {
     let agent: AgentKind
     let configDir: String?
+    var blocked = false
 }
 
 @MainActor
 @Observable
 final class ModelLibrary {
+    enum RefreshResult { case loaded, changed, unchanged }
+    typealias Loader = @Sendable (AgentKind, String?) async -> ModelCatalog?
+    private let loader: Loader
     private var catalogs: [ModelSource: ModelCatalog] = [:]
     private(set) var loading = Set<ModelSource>()
     private(set) var failed = Set<ModelSource>()
     @ObservationIgnored private var refreshed: [ModelSource: Date] = [:]
 
+    init(loader: @escaping Loader = CLIReader.models) {
+        self.loader = loader
+    }
+
     func catalog(_ source: ModelSource) -> ModelCatalog {
         catalogs[source] ?? ModelCatalog(agent: source.agent, options: [])
     }
 
-    func load(_ source: ModelSource, demo: Bool, force: Bool = false) async {
-        if !force, let date = refreshed[source], Date().timeIntervalSince(date) < 600 { return }
-        guard loading.insert(source).inserted else { return }
+    @discardableResult
+    func load(_ source: ModelSource, demo: Bool, force: Bool = false) async -> RefreshResult? {
+        guard !source.blocked else { failed.insert(source); return nil }
+        if !force, let date = refreshed[source], Date().timeIntervalSince(date) < 600 { return nil }
+        guard loading.insert(source).inserted else { return nil }
         defer { loading.remove(source) }
         failed.remove(source)
         let result: ModelCatalog?
         if demo {
             result = Self.example(source.agent)
         } else {
-            result = await CLIReader.models(source.agent, configDir: source.configDir)
+            result = await loader(source.agent, source.configDir)
         }
-        if let result {
-            catalogs[source] = result
-            refreshed[source] = Date()
-        } else {
+        guard let result else {
             failed.insert(source)
+            refreshed[source] = nil
+            return nil
         }
+        let previous = catalogs.updateValue(result, forKey: source)
+        refreshed[source] = Date()
+        guard let previous else { return .loaded }
+        return previous.options == result.options && previous.updateRequirements == result.updateRequirements
+            ? .unchanged : .changed
     }
 
     // Keep the demo self-contained and never start a real provider CLI.

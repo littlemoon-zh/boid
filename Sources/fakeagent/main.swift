@@ -11,12 +11,12 @@ import Foundation
 // What happens: a tag in the prompt such as `[[fake:linger]]`, else
 // FAKEAGENT_SCENARIO, else `success`. See `Scenario` for the list.
 //
-// FAKEAGENT_LOG=<file> appends one JSON line per launch (args, cwd, scenario),
+// FAKEAGENT_LOG=<file> appends one JSON line per turn (args, cwd, scenario),
 // so tests can check what boid asked for.
 // FAKEAGENT_RUN=<shell command> is run by the `run` scenario before answering
 // (e.g. a fake bot calling `boidctl session new`).
 // FAKEAGENT_DELAY=<seconds> pauses between lines (default 0.02).
-// FAKEAGENT_LINGER=<seconds> is how long `linger` stays alive after its result (default 30).
+// FAKEAGENT_LINGER=<seconds> is how long an orphan child stays alive (default 30).
 
 enum Kind: String { case claude, codex, agy }
 
@@ -26,11 +26,12 @@ enum Scenario: String, CaseIterable {
     case ratelimit   // usage limit / quota exhausted
     case linger      // successful result, then the process stays alive
     case orphan      // successful result and exit, but a child keeps stdout open
+    case steer       // wait for a second native input before answering
     case slow        // like success, half a second between lines
     case crash       // one line, then exit 2 with an error on stderr
     case empty       // prints nothing, exits 0
     case plaintext   // prints plain text instead of JSON
-    case nested      // agy's newer nested event shape (others: success)
+    case nested      // split the ACP reply into two chunks
     case hang        // starts, then never answers (for Stop)
     case run         // runs FAKEAGENT_RUN, then answers with its output
 }
@@ -56,7 +57,7 @@ let invokedAs = URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent
 let kind: Kind = {
     if let forced = env["FAKEAGENT_KIND"].flatMap(Kind.init(rawValue:)) { return forced }
     if let named = Kind(rawValue: invokedAs) { return named }
-    if args.first == "exec" { return .codex }
+    if args.first == "app-server" { return .codex }
     if args.contains("--verbose") { return .claude }
     return .agy
 }()
@@ -66,64 +67,9 @@ if args.contains("--version") {
     exit(0)
 }
 
-let prompt: String
-let resumeID: String?
-switch kind {
-case .claude:
-    prompt = value(after: "-p") ?? ""
-    resumeID = value(after: "--resume")
-case .agy:
-    prompt = value(after: "-p") ?? ""
-    resumeID = value(after: "--conversation")
-case .codex:
-    prompt = args.last ?? ""
-    resumeID = value(after: "resume")
-}
-
-let scenario: Scenario = {
-    if let range = prompt.range(of: #"\[\[fake:([a-z]+)\]\]"#, options: .regularExpression) {
-        let name = prompt[range].dropFirst(7).dropLast(2)
-        if let s = Scenario(rawValue: String(name)) { return s }
-    }
-    return env["FAKEAGENT_SCENARIO"].flatMap(Scenario.init(rawValue:)) ?? .success
-}()
-let model = value(after: "--model") ?? (kind == .claude ? "claude-fake" : kind == .codex ? "gpt-fake" : "gemini-fake")
-let sessionID = resumeID ?? {
-    switch kind {
-    case .claude: return UUID().uuidString.lowercased()
-    case .codex: return UUID().uuidString.lowercased()
-    case .agy: return "conv-" + UUID().uuidString.prefix(8).lowercased()
-    }
-}()
-let cwd = FileManager.default.currentDirectoryPath
-let cleanPrompt = prompt.replacingOccurrences(of: #"\[\[fake:[a-z]+\]\]"#, with: "", options: .regularExpression)
-    .trimmingCharacters(in: .whitespacesAndNewlines)
-let firstLine = cleanPrompt.split(separator: "\n").first.map(String.init) ?? ""
-let quoted = firstLine.count > 80 ? String(firstLine.prefix(79)) + "…" : firstLine
-var answer = "Fake \(kind.rawValue) answer to: \(quoted)"
-
-// MARK: Log
-
-if let logPath = env["FAKEAGENT_LOG"], !logPath.isEmpty {
-    let record: [String: Any] = [
-        "kind": kind.rawValue, "args": args, "cwd": cwd, "scenario": scenario.rawValue,
-        "prompt": prompt, "resume": resumeID ?? NSNull(),
-        "env": env.filter { $0.key.hasPrefix("BOID_") || $0.key == "CLAUDE_CONFIG_DIR" || $0.key == "CODEX_HOME" },
-    ]
-    if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
-        let url = URL(fileURLWithPath: logPath)
-        if !FileManager.default.fileExists(atPath: logPath) { FileManager.default.createFile(atPath: logPath, contents: nil) }
-        if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile()
-            handle.write(data + Data("\n".utf8))
-            try? handle.close()
-        }
-    }
-}
-
 // MARK: Output helpers
 
-let lineDelay = scenario == .slow ? 0.5 : (env["FAKEAGENT_DELAY"].flatMap(Double.init) ?? 0.02)
+var lineDelay = 0.0
 
 @MainActor func emit(_ object: [String: Any]) {
     let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
@@ -157,184 +103,318 @@ let lineDelay = scenario == .slow ? 0.5 : (env["FAKEAGENT_DELAY"].flatMap(Double
 
 let resetEpoch = Int(Date().timeIntervalSince1970) + 3600
 
-// MARK: Claude Code (`claude -p … --output-format stream-json --verbose`)
 
-@MainActor func claude() {
-    func assistant(_ block: [String: Any]) {
-        emit(["type": "assistant", "session_id": sessionID,
-              "message": ["id": "msg_" + UUID().uuidString.prefix(8), "type": "message", "role": "assistant",
-                          "content": [block]]])
+typealias Object = [String: Any]
+let cwd = FileManager.default.currentDirectoryPath
+var resumeID = value(after: "--resume")
+var sessionID = resumeID ?? UUID().uuidString.lowercased()
+var model = value(after: "--model") ?? "\(kind.rawValue)-fake"
+var effort = value(after: "--effort")
+var mode = value(after: "--permission-mode")
+var guide = value(after: "--append-system-prompt")
+var roots = args.indices.compactMap { i in i > 0 && args[i - 1] == "--add-dir" ? args[i] : nil }
+var turns = 0
+
+@MainActor func respond(to frame: Object) {
+    let id = frame["id"] ?? NSNull()
+    let params = frame["params"] as? Object ?? [:]
+    func reply(_ result: Object = [:]) {
+        emit(["jsonrpc": "2.0", "id": id, "result": result])
     }
-    func result(_ text: String, isError: Bool, subtype: String) {
-        emit(["type": "result", "subtype": subtype, "is_error": isError, "duration_ms": 1234, "num_turns": 2,
-              "result": text, "session_id": sessionID, "total_cost_usd": 0.0012,
-              "usage": ["input_tokens": 1200, "output_tokens": 85]])
+    func notify(_ method: String, _ params: Object) {
+        emit(["jsonrpc": "2.0", "method": method, "params": params])
     }
-    emit(["type": "system", "subtype": "init", "cwd": cwd, "session_id": sessionID,
-          "tools": ["Bash", "Read", "Edit"], "model": model, "permissionMode": value(after: "--permission-mode") ?? "default"])
-    // A scripted exchange for the app's local demo, using the real worker event path.
-    if env["FAKEAGENT_DEMO"] == "1" && env["BOID_BOT_ID"] != nil {
-        let response: String?
-        if prompt == "Keep an eye on the release notes for me." {
-            response = "I’ll let you know when the release notes are ready."
-        } else if prompt.hasPrefix("[boid event]"), prompt.contains("Write release notes") {
-            response = "Codex finished the release notes. Open the session to review them or hand them off to another agent."
-        } else {
-            response = nil
-        }
-        if let response {
-            assistant(["type": "text", "text": response])
-            result(response, isError: false, subtype: "success")
+    let prompt: String
+    if kind == .claude {
+        if frame["type"] as? String == "control_request" {
+            emit(["type": "control_response", "response": ["request_id": frame["request_id"] ?? "", "subtype": "success"]])
             return
         }
-    }
-    switch scenario {
-    case .error:
-        result("Fake failure: the model returned an error.", isError: true, subtype: "error_during_execution")
-        return
-    case .ratelimit:
-        result("Claude AI usage limit reached|\(resetEpoch)", isError: true, subtype: "error_during_execution")
-        return
-    case .hang:
-        waitForStop()
-        return
-    case .run:
-        assistant(["type": "tool_use", "id": "toolu_run", "name": "Bash", "input": ["command": env["FAKEAGENT_RUN"] ?? ""]])
-        answer = runHook()
-    default:
-        assistant(["type": "text", "text": "Let me look first."])
-        assistant(["type": "tool_use", "id": "toolu_1", "name": "Bash", "input": ["command": "ls", "description": "List files"]])
-        emit(["type": "user", "session_id": sessionID,
-              "message": ["role": "user", "content": [["tool_use_id": "toolu_1", "type": "tool_result", "content": "README.md", "is_error": false]]]])
-    }
-    assistant(["type": "text", "text": answer])
-    result(answer, isError: false, subtype: "success")
-}
-
-// MARK: Codex (`codex exec --json …`)
-
-@MainActor func codex() {
-    emit(["type": "thread.started", "thread_id": sessionID])
-    emit(["type": "turn.started"])
-    switch scenario {
-    case .error:
-        emit(["type": "error", "message": "Reconnecting... 1/5"])
-        emit(["type": "turn.failed", "error": ["message": "Fake failure: stream disconnected."]])
-        return
-    case .ratelimit:
-        emit(["type": "turn.failed", "error": ["message": "You've hit your usage limit. Try again later."]])
-        return
-    case .hang:
-        waitForStop()
-        return
-    case .run:
-        answer = runHook()
-    default:
-        emit(["type": "item.completed", "item": ["id": "item_0", "type": "reasoning", "text": "**Looking around**"]])
-        emit(["type": "item.started", "item": ["id": "item_1", "type": "command_execution", "command": "bash -lc ls",
-                                                 "aggregated_output": "", "exit_code": NSNull(), "status": "in_progress"]])
-        emit(["type": "item.completed", "item": ["id": "item_1", "type": "command_execution", "command": "bash -lc ls",
-                                                   "aggregated_output": "README.md\n", "exit_code": 0, "status": "completed"]])
-    }
-    emit(["type": "item.completed", "item": ["id": "item_2", "type": "agent_message", "text": answer]])
-    emit(["type": "turn.completed", "usage": ["input_tokens": 2400, "cached_input_tokens": 2000, "output_tokens": 60]])
-}
-
-// MARK: Antigravity (`agy --output-format stream-json … -p`)
-
-@MainActor func agy() {
-    let nested = scenario == .nested
-    // Flat: {"type":"step_update","conversation_id":…,…}. Nested: {"event":"step_update","step_update":{…}}.
-    func event(_ name: String, _ payload: [String: Any]) {
-        if nested {
-            emit(["event": name, name: payload])
-        } else {
-            var flat = payload
-            flat["type"] = name
-            emit(flat)
+        guard let content = (frame["message"] as? Object)?["content"] as? String else { return }
+        prompt = content
+    } else {
+        switch frame["method"] as? String {
+        case "initialize":
+            let capabilities: Object = ["sessionCapabilities": ["resume": Object()],
+                                        "_meta": ["antigravity": ["systemPrompt": ["append": true]]]]
+            return reply(["agentCapabilities": capabilities])
+        case "config/read":
+            return reply(["config": ["developer_instructions": "User defaults"]])
+        case "thread/start", "thread/resume":
+            resumeID = params["threadId"] as? String
+            sessionID = resumeID ?? sessionID
+            mode = params["sandbox"] as? String
+            guide = params["developerInstructions"] as? String
+            let config = params["config"] as? Object
+            let policy = config?["sandbox_workspace_write"] as? Object
+            roots = policy?["writable_roots"] as? [String] ?? []
+            model = params["model"] as? String ?? model
+            return reply(["thread": ["id": sessionID], "model": model])
+        case "session/new", "session/resume":
+            resumeID = params["sessionId"] as? String
+            sessionID = resumeID ?? sessionID
+            let meta = params["_meta"] as? Object
+            let agy = meta?["antigravity"] as? Object
+            guide = (agy?["systemPrompt"] as? Object)?["append"] as? String
+            return reply(["sessionId": sessionID, "models": ["currentModelId": model]])
+        case "session/set_mode":
+            mode = params["modeId"] as? String
+            return reply()
+        case "session/set_model":
+            model = params["modelId"] as? String ?? model
+            return reply()
+        case "session/set_config_option":
+            effort = params["value"] as? String
+            return reply()
+        case "skills/list":
+            let skill: Object = ["name": "probe", "enabled": true, "path": "/fixture/probe/SKILL.md"]
+            return reply(["data": [["cwd": cwd, "skills": [skill]] as Object]])
+        case "thread/compact/start":
+            let turn = UUID().uuidString
+            reply()
+            notify("turn/started", ["threadId": sessionID, "turn": ["id": turn]])
+            notify("turn/completed", ["threadId": sessionID, "turn": ["id": turn, "status": "completed"]])
+            return
+        case "review/start":
+            prompt = "review " + ((params["target"] as? Object)?["type"] as? String ?? "")
+        case "turn/start":
+            effort = params["effort"] as? String
+            let items = params["input"] as? [Object] ?? []
+            let text = items.first?["text"] as? String ?? ""
+            if let skill = items.first(where: { $0["type"] as? String == "skill" }) {
+                prompt = (skill["path"] as? String ?? "") + " " + text
+            } else if let collaboration = params["collaborationMode"] as? Object {
+                prompt = (collaboration["mode"] as? String ?? "") + " " + text
+            } else { prompt = text }
+        case "session/prompt":
+            prompt = (params["prompt"] as? [Object])?.first?["text"] as? String ?? ""
+        default: return
         }
     }
-    func step(_ index: Int, _ state: String, _ type: String, _ extra: [String: Any] = [:]) {
-        var payload: [String: Any] = ["conversation_id": sessionID, "step_index": index, "state": state, "step_type": type]
-        for (k, v) in extra { payload[k] = v }
-        event("step_update", payload)
-    }
-    func result(status: String, response: String, error: String? = nil) {
-        var payload: [String: Any] = ["conversation_id": sessionID, "status": status, "response": response,
-                                      "duration_seconds": 1.5, "num_turns": 1,
-                                      "usage": ["input_tokens": 900, "output_tokens": 12]]
-        if let error { payload["error"] = error }
-        event("result", payload)
-    }
-    let initPayload: [String: Any] = ["cwd": cwd, "tools": ["run_command", "write_file"], "permission_mode": "auto", "model": model]
-    if nested {
-        emit(["event": "init", "conversation_id": sessionID, "init": initPayload])
+    turns += 1
+    defer { resumeID = sessionID }
+    let input = prompt
+    let task: String
+    if input.hasPrefix("[boid update] "), let split = input.range(of: "\n\n") {
+        task = String(input[split.upperBound...])
     } else {
-        event("init", initPayload)
+        task = input
     }
-    step(0, "DONE", "user_input")
+
+    let scenario: Scenario = {
+        if let limited = env["FAKEAGENT_LIMIT_PROFILE"],
+           limited == env[kind == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"] { return .ratelimit }
+        if let range = task.range(of: #"\[\[fake:([a-z]+)\]\]"#, options: .regularExpression) {
+            let name = task[range].dropFirst(7).dropLast(2)
+            if let s = Scenario(rawValue: String(name)) { return s }
+        }
+        return env["FAKEAGENT_SCENARIO"].flatMap(Scenario.init(rawValue:)) ?? .success
+    }()
+    let cleanPrompt = task.replacingOccurrences(of: #"\[\[fake:[a-z]+\]\]"#, with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let firstLine = cleanPrompt.split(separator: "\n").first.map(String.init) ?? ""
+    let quoted = firstLine.count > 80 ? String(firstLine.prefix(79)) + "…" : firstLine
+    var answer = "Fake \(kind.rawValue) answer to: \(quoted)"
+
+    // MARK: Log
+
+    if let logPath = env["FAKEAGENT_LOG"], !logPath.isEmpty {
+        let record: [String: Any] = [
+            "kind": kind.rawValue, "args": args, "cwd": cwd, "scenario": scenario.rawValue,
+            "prompt": prompt, "instructions": guide ?? "", "directories": roots,
+            "mode": mode ?? "", "pid": getpid(), "model": model, "effort": effort ?? "", "resume": resumeID ?? NSNull(),
+            "env": env.filter { $0.key.hasPrefix("BOID_") || $0.key == "CLAUDE_CONFIG_DIR" || $0.key == "CODEX_HOME" },
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
+            let url = URL(fileURLWithPath: logPath)
+            if !FileManager.default.fileExists(atPath: logPath) { FileManager.default.createFile(atPath: logPath, contents: nil) }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(data + Data("\n".utf8))
+                try? handle.close()
+            }
+        }
+    }
+
+    lineDelay = scenario == .slow ? 0.5 : (env["FAKEAGENT_DELAY"].flatMap(Double.init) ?? 0.02)
     switch scenario {
-    case .error:
-        result(status: "ERROR", response: "", error: "Fake failure: unknown model.")
-        return
-    case .ratelimit:
-        result(status: "ERROR", response: "", error: "RESOURCE_EXHAUSTED: quota exceeded for this account.")
-        return
-    case .hang:
-        waitForStop()
-        return
-    case .run:
-        answer = runHook()
-    default:
-        step(1, "ACTIVE", "tool", ["tool_name": "run_command", "tool_info": ["command": "ls"]])
-        step(1, "DONE", "tool", ["tool_name": "run_command", "duration_seconds": 0.4])
-    }
-    // Text arrives as deltas, like the real CLI.
-    let mid = answer.index(answer.startIndex, offsetBy: answer.count / 2)
-    step(2, "ACTIVE", "agent_response", ["text_delta": String(answer[..<mid])])
-    step(2, "ACTIVE", "agent_response", ["text_delta": String(answer[mid...])])
-    step(2, "DONE", "agent_response")
-    result(status: "SUCCESS", response: answer)
-}
-
-// MARK: Main
-
-switch scenario {
-case .empty:
-    exit(0)
-case .plaintext:
-    emitText("Starting up…")
-    emitText(answer)
-    exit(0)
-case .crash:
-    if kind == .claude {
-        emit(["type": "system", "subtype": "init", "cwd": cwd, "session_id": sessionID, "tools": [], "model": model])
-    } else {
+    case .empty:
+        exit(0)
+    case .plaintext:
         emitText("Starting up…")
+        emitText(answer)
+        exit(0)
+    case .crash:
+        if kind == .claude {
+            emit(["type": "system", "subtype": "init", "cwd": cwd, "session_id": sessionID, "tools": [], "model": model])
+        } else {
+            emitText("Starting up…")
+        }
+        fail("fatal: fake crash (segmentation fault)", code: 2)
+    default:
+        break
     }
-    fail("fatal: fake crash (segmentation fault)", code: 2)
-default:
-    break
+
+    if scenario == .steer {
+        // Force the ordering that is most likely to break each native client.
+        let turn = UUID().uuidString
+        if kind == .codex { reply(["turn": ["id": turn]]) }
+        if kind == .claude {
+            emit(["type": "system", "subtype": "init", "session_id": sessionID, "model": model])
+        }
+        guard let line = readLine(), let update = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Object
+        else { return }
+        let secondID = update["id"] ?? NSNull()
+        let request = update["params"] as? Object ?? [:]
+        switch kind {
+        case .claude:
+            guard let uuid = update["uuid"] as? String,
+                  let message = (update["message"] as? Object)?["content"] as? String else { exit(2) }
+            emit(["type": "command_lifecycle", "command_uuid": uuid, "state": "queued"])
+            emit(["type": "result", "subtype": "success", "result": "old", "total_cost_usd": 0.01,
+                  "usage": ["input_tokens": 10]])
+            emit(["type": "command_lifecycle", "command_uuid": uuid, "state": "started"])
+            emit(["type": "result", "subtype": "success", "result": message, "total_cost_usd": 0.03,
+                  "usage": ["input_tokens": 20]])
+        case .codex:
+            guard update["method"] as? String == "turn/steer",
+                  request["expectedTurnId"] as? String == turn, request["threadId"] as? String == sessionID,
+                  let message = (request["input"] as? [Object])?.first?["text"] as? String else { exit(2) }
+            notify("item/completed", ["threadId": sessionID, "turnId": turn,
+                                      "item": ["type": "agentMessage", "text": message == "reject" ? "old" : message]])
+            notify("turn/completed", ["threadId": sessionID, "turn": ["id": turn, "status": "completed"]])
+            if message == "reject" {
+                emit(["id": secondID, "error": ["message": "Turn ended"]])
+            } else {
+                emit(["id": secondID, "result": ["turnId": turn]])
+            }
+        case .agy:
+            guard update["method"] as? String == "session/prompt", request["sessionId"] as? String == sessionID,
+                  let message = (request["prompt"] as? [Object])?.first?["text"] as? String else { exit(2) }
+            reply(["stopReason": "end_turn"])
+            let chunk: Object = ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": message]]
+            notify("session/update", ["sessionId": sessionID, "update": chunk])
+            emit(["id": secondID, "result": ["stopReason": "end_turn"]])
+        }
+        return
+    }
+
+    func claude() {
+        func assistant(_ block: [String: Any]) {
+            emit(["type": "assistant", "session_id": sessionID,
+                  "message": ["id": "msg_" + UUID().uuidString.prefix(8), "type": "message", "role": "assistant",
+                              "content": [block]]])
+        }
+        func result(_ text: String, isError: Bool, subtype: String) {
+            emit(["type": "result", "subtype": subtype, "is_error": isError, "duration_ms": 1234, "num_turns": 2,
+                  "result": text, "session_id": sessionID, "total_cost_usd": 0.0012 * Double(turns),
+                  "usage": ["input_tokens": 1200, "output_tokens": 85]])
+        }
+        emit(["type": "system", "subtype": "init", "cwd": cwd, "session_id": sessionID,
+              "tools": ["Bash", "Read", "Edit"], "model": model, "permissionMode": value(after: "--permission-mode") ?? "default"])
+        // A scripted exchange for the app's local demo, using the real worker event path.
+        if env["FAKEAGENT_DEMO"] == "1" && env["BOID_BOT_ID"] != nil {
+            let response: String?
+            if task == "Keep an eye on the release notes for me." {
+                response = "I’ll let you know when the release notes are ready."
+            } else if task.hasPrefix("[boid event]"), task.contains("Write release notes") {
+                response = "Codex finished the release notes. Open the session to review them or hand them off to another agent."
+            } else {
+                response = nil
+            }
+            if let response {
+                assistant(["type": "text", "text": response])
+                result(response, isError: false, subtype: "success")
+                return
+            }
+        }
+        switch scenario {
+        case .error:
+            result("Fake failure: the model returned an error.", isError: true, subtype: "error_during_execution")
+            return
+        case .ratelimit:
+            if env["FAKEAGENT_LIMIT_AFTER_TOOL"] == "1" {
+                assistant(["type": "tool_use", "name": "Bash", "input": ["command": "ls"]])
+            }
+            if env["FAKEAGENT_TYPED_LIMIT"] == "1" {
+                emit(["type": "rate_limit_event", "rate_limit_info": [
+                    "status": "rejected", "errorCode": "credits_required", "resetsAt": resetEpoch] as Object])
+                emit(["type": "assistant", "error": "rate_limit", "message": [
+                    "content": [["type": "text", "text": "No credits"]]]])
+                emit(["type": "result", "is_error": true, "result": "No credits", "num_turns": 1, "total_cost_usd": 0])
+                return
+            }
+            emit(["type": "result", "is_error": true, "result": "Claude AI usage limit reached|\(resetEpoch)",
+                  "num_turns": 1, "total_cost_usd": 0])
+            return
+        case .hang:
+            waitForStop()
+            return
+        case .run:
+            assistant(["type": "tool_use", "id": "toolu_run", "name": "Bash", "input": ["command": env["FAKEAGENT_RUN"] ?? ""]])
+            answer = runHook()
+        default:
+            assistant(["type": "text", "text": "Let me look first."])
+            assistant(["type": "tool_use", "id": "toolu_1", "name": "Bash", "input": ["command": "ls", "description": "List files"]])
+            emit(["type": "user", "session_id": sessionID,
+                  "message": ["role": "user", "content": [["tool_use_id": "toolu_1", "type": "tool_result", "content": "README.md", "is_error": false]]]])
+        }
+        assistant(["type": "text", "text": answer])
+        result(answer, isError: false, subtype: "success")
+    }
+
+    if kind == .claude {
+        claude()
+    } else {
+        if scenario == .error || scenario == .ratelimit {
+            let error = scenario == .error ? "Fake failure: unknown model." : "You've hit your usage limit."
+            if kind == .codex, scenario == .ratelimit,
+               env["FAKEAGENT_LIMIT_AFTER_TOOL"] == "1" || env["FAKEAGENT_TYPED_LIMIT"] == "1" {
+                let turn = UUID().uuidString
+                reply(["turn": ["id": turn]])
+                if env["FAKEAGENT_LIMIT_AFTER_TOOL"] == "1" {
+                    notify("item/started", ["threadId": sessionID, "turnId": turn, "item": ["type": "fileChange"]])
+                }
+                return notify("turn/completed", ["threadId": sessionID, "turn": [
+                    "id": turn, "status": "failed", "error": ["codexErrorInfo": "usageLimitExceeded",
+                                                               "message": "No credits"]] as Object])
+            }
+            return emit(["id": id, "jsonrpc": "2.0", "error": ["code": -32000, "message": error] as Object])
+        }
+        if scenario == .hang { return waitForStop() }
+        if scenario == .run { answer = runHook() }
+        let usage = ["inputTokens": 900 * turns, "outputTokens": 12 * turns, "cachedInputTokens": 100 * turns]
+        if kind == .codex {
+            let turn = UUID().uuidString
+            reply(["turn": ["id": turn]])
+            notify("item/completed", ["threadId": sessionID, "turnId": "stale",
+                                      "item": ["type": "agentMessage", "text": "previous turn"]])
+            notify("item/completed", ["threadId": sessionID, "turnId": turn,
+                                      "item": ["type": "agentMessage", "text": answer]])
+            notify("thread/tokenUsage/updated", ["threadId": sessionID, "turnId": turn, "tokenUsage": ["total": usage]])
+            notify("turn/completed", ["threadId": sessionID, "turn": ["id": turn, "status": "completed"]])
+        } else {
+            let mid = answer.index(answer.startIndex, offsetBy: answer.count / 2)
+            for part in [answer[..<mid], answer[mid...]] {
+                let update: Object = ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": String(part)]]
+                notify("session/update", ["sessionId": sessionID, "update": update])
+            }
+            reply(["stopReason": "end_turn", "usage": ["inputTokens": 900, "outputTokens": 12]])
+        }
+    }
+    if scenario == .orphan {
+        // Like a CLI that leaves a background shell behind: the child inherits
+        // stdout, so the pipe stays open after this process is gone.
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", "sleep \(env["FAKEAGENT_LINGER"] ?? "30")"]
+        try? child.run()
+        exit(0)
+    }
 }
 
-switch kind {
-case .claude: claude()
-case .codex: codex()
-case .agy: agy()
+while let line = readLine() {
+    if let frame = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Object {
+        respond(to: frame)
+    }
 }
-
-if scenario == .error || scenario == .ratelimit { exit(1) }
-if scenario == .orphan {
-    // Like a CLI that leaves a background shell behind: the child inherits
-    // stdout, so the pipe stays open after this process is gone.
-    let child = Process()
-    child.executableURL = URL(fileURLWithPath: "/bin/sh")
-    child.arguments = ["-c", "sleep \(env["FAKEAGENT_LINGER"] ?? "30")"]
-    try? child.run()
-}
-if scenario == .linger {
-    // The answer is out, but the process keeps stdout open, like a CLI that
-    // waits on a child process or slow shutdown work.
-    Thread.sleep(forTimeInterval: env["FAKEAGENT_LINGER"].flatMap(Double.init) ?? 30)
-}
-exit(0)

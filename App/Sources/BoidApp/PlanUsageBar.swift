@@ -4,7 +4,7 @@ import SwiftUI
 
 struct PlanUsageBar: View {
     @Environment(AppModel.self) private var model
-    @State private var snapshots: [AgentKind: PlanUsage] = [:]
+    @State private var snapshots: [ModelSource: PlanUsage] = [:]
     @State private var loading: Set<AgentKind> = []
     @State private var refreshID = 0
 
@@ -12,19 +12,26 @@ struct PlanUsageBar: View {
         AgentKind.allCases.filter { model.installedAgents?.contains($0) == true }
     }
 
+    private var sources: [ModelSource] {
+        let current = model.selectedSession ?? model.selectedBot?.sessionID.flatMap { model.botSessionByID[$0] }
+        return agents.map { model.modelSource(for: $0, session: current) }
+    }
+
     var body: some View {
+        let profiles = sources
         TimelineView(.everyMinute) { timeline in
             HStack(spacing: 6) {
-                Text("Remaining").fontWeight(.medium).padding(.leading, 9)
+                Text("Remaining").padding(.leading, 9)
                 if agents.isEmpty {
                     Spacer()
                     Text(model.installedAgents == nil ? "Checking agents…" : "No agents found")
                     Spacer()
                 }
-                ForEach(agents) { agent in
+                ForEach(profiles, id: \.agent) { source in
+                    let profile = model.accounts.first { $0.agent == source.agent && $0.configDir == source.configDir }
                     Hairline(vertical: true).frame(height: 14)
-                    PlanMeter(agent: agent, usage: snapshots[agent], now: timeline.date,
-                              loading: loading.contains(agent), demo: model.isDemo)
+                    PlanMeter(agent: source.agent, profile: profile?.name, usage: snapshots[source], now: timeline.date,
+                              loading: loading.contains(source.agent), demo: model.isDemo)
                 }
                 Button { refreshID += 1 } label: {
                     Image(systemName: "arrow.clockwise")
@@ -42,23 +49,26 @@ struct PlanUsageBar: View {
             .frame(height: 35)
             .background(Theme.sidebar)
         }
-        .task(id: RefreshKey(agents: agents, revision: refreshID)) {
-            let installed = agents
-            guard !installed.isEmpty else { return }
+        .task(id: RefreshKey(profiles: profiles, revision: refreshID)) {
+            let installed = profiles.filter { !$0.blocked }
+            guard !installed.isEmpty else { loading = []; snapshots = [:]; return }
             if model.isDemo {
-                snapshots = Self.examples()
+                let examples = Self.examples()
+                snapshots = [:]
+                for source in installed { snapshots[source] = examples[source.agent] }
                 return
             }
+            snapshots = snapshots.filter { installed.contains($0.key) }
             while !Task.isCancelled {
-                loading = Set(installed)
-                await withTaskGroup(of: (AgentKind, PlanUsage?).self) { group in
-                    for agent in installed {
-                        group.addTask { (agent, await CLIReader.plan(agent)) }
+                loading = Set(installed.map(\.agent))
+                await withTaskGroup(of: (ModelSource, PlanUsage?).self) { group in
+                    for source in installed {
+                        group.addTask { (source, await CLIReader.plan(source.agent, configDir: source.configDir)) }
                     }
-                    for await (agent, result) in group {
+                    for await (source, result) in group {
                         guard !Task.isCancelled else { return }
-                        snapshots[agent] = result
-                        loading.remove(agent)
+                        snapshots[source] = result
+                        loading.remove(source.agent)
                     }
                 }
                 let nextReset = snapshots.values.flatMap(\.windows).compactMap(\.reset).min()
@@ -69,7 +79,7 @@ struct PlanUsageBar: View {
     }
 
     private struct RefreshKey: Equatable {
-        let agents: [AgentKind]
+        let profiles: [ModelSource]
         let revision: Int
     }
 
@@ -91,6 +101,7 @@ struct PlanUsageBar: View {
 
 private struct PlanMeter: View {
     let agent: AgentKind
+    let profile: String?
     let usage: PlanUsage?
     let now: Date
     let loading: Bool
@@ -101,8 +112,8 @@ private struct PlanMeter: View {
         let summary = usage?.summary(at: now) ?? []
         Button { showing.toggle() } label: {
             HStack(spacing: 9) {
-                AgentBadge(agent: agent, size: 18).accessibilityHidden(true)
-                Text(verbatim: agent.displayName).fontWeight(.medium).foregroundStyle(Theme.ink)
+                AgentBadge(agent: agent, size: 16).accessibilityHidden(true)
+                Text(verbatim: agent.displayName).foregroundStyle(Theme.muted)
                 if summary.isEmpty {
                     Text(loading ? "Checking…" : "Unavailable")
                 } else {
@@ -129,7 +140,7 @@ private struct PlanMeter: View {
                 HStack(spacing: 4) {
                     Text(window.label(compact: compact))
                     Text(verbatim: percentage(window.remaining))
-                        .fontWeight(.semibold).foregroundStyle(tint(window))
+                        .fontWeight(.medium).foregroundStyle(tint(window))
                     if resets, let reset = window.reset {
                         HStack(spacing: 2) {
                             Image(systemName: "arrow.clockwise").font(.system(size: 9))
@@ -147,6 +158,7 @@ private struct PlanMeter: View {
             HStack {
                 AgentBadge(agent: agent, size: 23)
                 Text(verbatim: agent.displayName).font(.headline)
+                if let profile { Text(verbatim: profile).foregroundStyle(Theme.muted).lineLimit(1) }
                 Spacer()
                 if demo { Text("Demo").foregroundStyle(Theme.accent) }
                 if let plan = usage?.plan { Text(verbatim: plan.capitalized).foregroundStyle(Theme.muted) }

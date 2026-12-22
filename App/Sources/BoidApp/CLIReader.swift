@@ -7,18 +7,48 @@ import Foundation
 /// response and keep account information out of the app's persistent store.
 enum CLIReader {
     private enum Query: Sendable {
-        case plan
+        case plan(configDir: String?)
         case models(configDir: String?)
+        case instructions(configDir: String?, cwd: String)
+        case commands(configDir: String?, cwd: String)
     }
 
-    static func plan(_ agent: AgentKind) async -> PlanUsage? {
-        guard let data = await read(agent, query: .plan) else { return nil }
+    static func plan(_ agent: AgentKind, configDir: String? = nil) async -> PlanUsage? {
+        guard let data = await read(agent, query: .plan(configDir: configDir)) else { return nil }
         return PlanUsage.parse(data, agent: agent)
     }
 
     static func models(_ agent: AgentKind, configDir: String?) async -> ModelCatalog? {
         guard let data = await read(agent, query: .models(configDir: configDir)) else { return nil }
-        return ModelCatalog.parse(data, agent: agent)
+        // Read notices after initialize, when Claude has refreshed this profile.
+        // A missing or incompatible local cache must not hide live options.
+        let cache = agent == .claudeCode ? claudeModelCache(configDir: configDir) : nil
+        return ModelCatalog.parse(data, agent: agent, claudeModelCache: cache)
+    }
+
+    private static func claudeModelCache(configDir: String?) -> Data? {
+        let directory = configDir ?? ShellEnvironment.current["CLAUDE_CONFIG_DIR"]
+        let root = directory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let url = root.appendingPathComponent(".claude.json")
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              info.isRegularFile == true, let size = info.fileSize, size <= 4_000_000 else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    static func commands(_ agent: AgentKind, configDir: String?, cwd: String) async -> [AgentCommand]? {
+        guard let data = await read(agent, query: .commands(configDir: configDir, cwd: cwd)) else { return nil }
+        return AgentCommand.parse(data, agent: agent)
+    }
+
+    /// A command-line override replaces Codex's developer instructions. Read the
+    /// effective value for this folder and account so the terminal can append.
+    static func codexInstructions(configDir: String?, cwd: String) async -> String? {
+        guard let data = await read(.codex, query: .instructions(configDir: configDir, cwd: cwd)),
+              let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = reply["result"] as? [String: Any],
+              let config = result["config"] as? [String: Any] else { return nil }
+        return config["developer_instructions"] as? String ?? ""
     }
 
     private static func read(_ agent: AgentKind, query: Query) async -> Data? {
@@ -31,48 +61,87 @@ enum CLIReader {
 
     private static func run(_ agent: AgentKind, query: Query) throws -> Data? {
         let listing: Bool
+        var commandFolder: String?
         switch query {
-        case .plan: listing = false
+        case .plan, .instructions: listing = false
         case .models: listing = true
+        case .commands(_, let cwd):
+            listing = false
+            commandFolder = cwd
         }
         let process = Process()
         let output = Pipe()
         let input = Pipe()
-        process.currentDirectoryURL = FileManager.default.temporaryDirectory
-        process.environment = ShellEnvironment.current
-        if case .models(let configDir?) = query {
+        process.currentDirectoryURL = commandFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory
+        var profile: [String: String] = [:]
+        switch query {
+        case .instructions(let configDir?, _), .models(let configDir?), .commands(let configDir?, _), .plan(let configDir?):
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: configDir, isDirectory: &directory), directory.boolValue else { return nil }
             switch agent {
-            case .codex: process.environment?["CODEX_HOME"] = configDir
-            case .claudeCode: process.environment?["CLAUDE_CONFIG_DIR"] = configDir
+            case .codex: profile["CODEX_HOME"] = configDir
+            case .claudeCode: profile["CLAUDE_CONFIG_DIR"] = configDir
             case .antigravity: break
             }
+        default: break
         }
+        process.environment = ShellEnvironment.applying(profile, to: ShellEnvironment.current)
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        process.standardInput = agent == .antigravity ? FileHandle.nullDevice : input
+        let plainOutput = agent == .antigravity && commandFolder == nil
+        process.standardInput = plainOutput ? FileHandle.nullDevice : input
         let initialize: String
         let request: String
         switch agent {
         case .claudeCode:
-            process.arguments = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            process.arguments = ["claude", "--input-format", "stream-json", "--output-format", "stream-json",
                                  "--verbose", "--no-session-persistence", "--strict-mcp-config",
-                                 "--setting-sources", "user", "--tools", "", "--settings", #"{"disableAllHooks":true}"#]
-            if !listing { process.arguments?.append("--disable-slash-commands") }
-            process.environment?["CLAUDE_CODE_SAFE_MODE"] = "1"
+                                 "--settings", #"{"disableAllHooks":true}"#]
+            // Safe mode deliberately hides skills. Only the explicit command
+            // lookup uses the real project scope. Never run hooks or MCP servers.
+            if commandFolder == nil {
+                process.arguments? += ["--setting-sources", "user", "--tools", ""]
+                if !listing { process.arguments?.append("--disable-slash-commands") }
+                process.environment?["CLAUDE_CODE_SAFE_MODE"] = "1"
+            }
             initialize = #"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#
             request = #"{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#
         case .codex:
             process.arguments = ["codex", "app-server", "--listen", "stdio://"]
             initialize = #"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"boid","title":"boid","version":"1"}}}"#
-            let call = listing
-                ? #"{"method":"model/list","id":2,"params":{"limit":100,"includeHidden":false}}"#
-                : #"{"method":"account/rateLimits/read","id":2,"params":{}}"#
+            let call: String
+            if let commandFolder {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "method": "skills/list", "id": 2, "params": ["cwds": [commandFolder], "forceReload": true],
+                ] as [String: Any])
+                call = String(decoding: data, as: UTF8.self)
+            } else if case .instructions(_, let cwd) = query {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "method": "config/read", "id": 2, "params": ["cwd": cwd],
+                ])
+                call = String(decoding: data, as: UTF8.self)
+            } else {
+                call = listing
+                    ? #"{"method":"model/list","id":2,"params":{"limit":100,"includeHidden":false}}"#
+                    : #"{"method":"account/rateLimits/read","id":2,"params":{}}"#
+            }
             request = #"{"method":"initialized"}"# + "\n" + call
         case .antigravity:
-            process.arguments = listing ? ["agy", "models"] : ["agy", "usage", "--json"]
-            initialize = ""
-            request = ""
+            if let commandFolder {
+                process.arguments = ["agy", "acp"]
+                initialize = #"{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"boid","version":"1"}}}"#
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "method": "session/new", "id": 2,
+                    "params": ["cwd": commandFolder, "mcpServers": [String]()],
+                ] as [String: Any])
+                request = String(decoding: data, as: UTF8.self)
+            } else {
+                process.arguments = listing ? ["agy", "models"] : ["agy", "usage", "--json"]
+                initialize = ""
+                request = ""
+            }
         }
 
         let writer = input.fileHandleForWriting
@@ -92,10 +161,14 @@ enum CLIReader {
         if !initialize.isEmpty { try writer.write(contentsOf: Data((initialize + "\n").utf8)) }
 
         // Both stdio protocols require the connection to stay open through the reply.
-        let deadline = ProcessInfo.processInfo.systemUptime + 18
+        let timeout: TimeInterval
+        if case .instructions = query { timeout = 3 } else { timeout = 18 }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var pending = Data()
         var bytes = 0
         var initialized = false
+        var acpSession: String?
+        var acpCommands: Data?
         var models: [[String: Any]] = []
         var cursors = Set<String>()
         while bytes < 2_000_000 && ProcessInfo.processInfo.systemUptime < deadline {
@@ -104,10 +177,10 @@ enum CLIReader {
             if result == 0 || (result < 0 && errno == EINTR) { continue }
             guard result > 0 else { return nil }
             let chunk = reader.availableData
-            if chunk.isEmpty { return agent == .antigravity ? pending : nil }
+            if chunk.isEmpty { return plainOutput ? pending : nil }
             bytes += chunk.count
             pending.append(chunk)
-            if agent == .antigravity { continue }
+            if plainOutput { continue }
             while let end = pending.firstIndex(of: 10) {
                 let line = Data(pending[..<end])
                 pending.removeSubrange(...end)
@@ -116,9 +189,29 @@ enum CLIReader {
                 let id = response?["request_id"] as? String
                 if !initialized && (json["id"] as? Int == 1 || id == "init") {
                     guard json["error"] == nil && response?["subtype"] as? String != "error" else { return nil }
-                    if listing && agent == .claudeCode { return line }
+                    if (listing || commandFolder != nil) && agent == .claudeCode { return line }
                     initialized = true
                     try writer.write(contentsOf: Data((request + "\n").utf8))
+                } else if initialized && agent == .antigravity {
+                    // Cold draft only. No session/prompt. Close the empty ACP session
+                    // as soon as it publishes its menu, before releasing the process.
+                    if json["id"] as? Int == 2 {
+                        guard let result = json["result"] as? [String: Any],
+                              let sid = result["sessionId"] as? String else { return nil }
+                        acpSession = sid
+                    } else if json["id"] as? Int == 3 {
+                        return acpCommands
+                    } else if json["method"] as? String == "session/update",
+                              let params = json["params"] as? [String: Any],
+                              let sid = params["sessionId"] as? String, sid == acpSession, acpCommands == nil,
+                              AgentCommand.parse(line, agent: .antigravity) != nil {
+                        acpCommands = line
+                        var close = try JSONSerialization.data(withJSONObject: [
+                            "jsonrpc": "2.0", "method": "session/close", "id": 3, "params": ["sessionId": sid],
+                        ] as [String: Any])
+                        close.append(10)
+                        try writer.write(contentsOf: close)
+                    }
                 } else if initialized && (json["id"] as? Int == 2 || id == "usage") {
                     guard listing && agent == .codex else { return line }
                     guard let result = json["result"] as? [String: Any],

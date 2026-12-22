@@ -35,7 +35,6 @@ struct SessionBoard: View {
     private var sessions: [Session] {
         let source: [Session]
         if let project { source = model.sessions(in: project.id) }
-        else if let id = model.botFilterID { source = model.sessions.filter { $0.botID == id } }
         else { source = model.sessions }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return source }
@@ -80,16 +79,8 @@ struct SessionBoard: View {
     private var heading: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
-                if let bot = model.bot(model.botFilterID) {
-                    Text(verbatim: bot.name).font(.system(size: 28, weight: .semibold)).tracking(-0.9)
-                    HStack {
-                        Text(verbatim: bot.agent.displayName)
-                        Text(verbatim: "·")
-                        Text(bot.proactivity.label)
-                    }
-                    .foregroundStyle(Theme.muted)
-                } else if let project {
-                    Text(verbatim: project.name).font(.system(size: 28, weight: .semibold)).tracking(-0.9)
+                if let project {
+                    Text(verbatim: project.name).font(.system(size: 24, weight: .medium)).tracking(-0.5)
                     Button { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) } label: {
                         HStack(spacing: 4) {
                             Text(verbatim: (project.path as NSString).abbreviatingWithTildeInPath)
@@ -106,7 +97,7 @@ struct SessionBoard: View {
                     Group {
                         if query.isEmpty { Text("All Sessions") } else { Text("Search Results") }
                     }
-                    .font(.system(size: 32, weight: .semibold)).tracking(-1.1)
+                    .font(.system(size: 26, weight: .medium)).tracking(-0.6)
                 }
             }
             .lineLimit(1)
@@ -135,7 +126,7 @@ struct SessionBoard: View {
                 Button { filter = tab } label: {
                     HStack(spacing: 6) {
                         Text(tab.label)
-                            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                            .font(.system(size: 13, weight: selected ? .medium : .regular))
                         if showCounts {
                             Text(verbatim: "\(count)")
                                 .font(.system(size: 11, weight: .medium)).monospacedDigit()
@@ -168,11 +159,7 @@ struct SessionBoard: View {
                 Button("Show All") { filter = .all; query = "" }
             } else {
                 Text("No Sessions Yet").font(.headline)
-                if model.botFilterID != nil {
-                    Text("Ask this bot to start a task, or choose it under Report To.").foregroundStyle(Theme.muted)
-                } else {
-                    Text("Start a session with the New Session button above.").foregroundStyle(Theme.muted)
-                }
+                Text("Start a session with the New Session button above.").foregroundStyle(Theme.muted)
             }
         }
         .multilineTextAlignment(.center).padding()
@@ -192,7 +179,7 @@ private struct BoardRow: View {
                 AgentBadge(agent: session.agent, size: 36)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: session.title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14, weight: .medium))
                     HStack(spacing: 6) {
                         Text(verbatim: session.agent.displayName).layoutPriority(1)
                         if showProject, let project = model.project(session.projectID) {

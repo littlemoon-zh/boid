@@ -35,7 +35,6 @@ struct BoidApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Session") { model.newSession() }
                     .keyboardShortcut("n")
-                    .disabled(model.projects.isEmpty)
             }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.checkForUpdates() }

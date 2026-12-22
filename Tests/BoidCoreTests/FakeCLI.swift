@@ -56,6 +56,12 @@ struct FakeCLI {
     struct Launch: Decodable {
         var kind: String
         var args: [String]
+        var instructions: String
+        var directories: [String]
+        var mode: String
+        var pid: Int32
+        var model: String
+        var effort: String
         var scenario: String
         var prompt: String
         var resume: String?

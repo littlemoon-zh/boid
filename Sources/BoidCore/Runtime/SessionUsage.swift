@@ -9,9 +9,7 @@ public struct SessionUsage: Equatable, Sendable {
     public static func read(agent: AgentKind, events: [StoredEvent], configDir: String?, demo: Bool) -> Self? {
         report(agent: agent, events: events) { id, created in
             guard !demo else { return CodexUsageLog() }
-            let home = (configDir ?? ShellEnvironment.current["CODEX_HOME"])
-                .map { URL(fileURLWithPath: $0) }
-                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+            let home = CodexUsageLog.home(configDir: configDir)
             return CodexUsageLog.read(id: id, created: created, home: home)
         }
     }

@@ -14,13 +14,14 @@ enum Theme {
         })
     }
 
-    static let canvas = color(0xFFFEFC, 0x191A1D)
-    static let sidebar = color(0xF4F3F0, 0x212225)
+    static let canvas = color(0xFFFFFF, 0x191A1C)
+    static let sidebar = color(0xF6F6F7, 0x202123)
     static let paper = color(0xFFFFFF, 0x26272B)
-    static let panel = color(0xFAF9F7, 0x1E1F22)
-    static let ink = color(0x242426, 0xF4F3F0)
+    static let panel = color(0xFAFAFB, 0x1D1E20)
+    static let bubble = color(0xF2F3F5, 0x2B2C30)
+    static let ink = color(0x292A2E, 0xEAEAEC)
     static let muted = color(0x68686B, 0xB2B2B7)
-    static let line = color(0xE6E4DF, 0x37383D)
+    static let line = color(0xE8E8EB, 0x353639)
     static let accent = color(0xC9451C, 0xFF9068)
     static let orange = color(0xF6622B, 0xFF7948)
     static let blue = color(0x3267BE, 0x89B6FF)
@@ -45,7 +46,7 @@ struct QuietButton: ButtonStyle {
             .foregroundStyle(selected ? Theme.accent : Theme.ink)
             .background {
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(selected ? Theme.orange.opacity(0.12) :
+                    .fill(selected ? Theme.orange.opacity(0.085) :
                             Theme.ink.opacity(configuration.isPressed ? 0.09 : hovering ? 0.05 : 0))
             }
             .contentShape(Rectangle())
@@ -59,7 +60,7 @@ struct PrimaryButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 13, weight: .medium))
             .foregroundStyle(Theme.canvas)
             .padding(.horizontal, 13)
             .frame(height: 32)
@@ -79,7 +80,7 @@ struct IconButton: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 14))
                 .frame(width: 30, height: 30)
         }
         .buttonStyle(QuietButton(selected: selected))
@@ -286,7 +287,7 @@ struct StatusLabel: View {
             Image(systemName: status.symbol)
             Text(status.label)
         }
-        .font(.system(size: 12, weight: .medium))
+        .font(.system(size: 12))
         .foregroundStyle(status.color)
         .fixedSize()
     }

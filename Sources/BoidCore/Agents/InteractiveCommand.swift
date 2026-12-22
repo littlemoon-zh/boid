@@ -31,3 +31,43 @@ public extension AgentKind {
         return CommandSpec(executable: "/usr/bin/env", arguments: args, environment: env, workdir: workdir)
     }
 }
+
+extension WorkspaceMemory.Context {
+    /// A private rules directory for one agy process. Never add the entire
+    /// memory tree to a workspace or create instructions in the user's repo.
+    public final class RulesDirectory: Sendable {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("boid-\(UUID().uuidString)")
+        fileprivate init() throws {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        deinit { try? FileManager.default.removeItem(at: folder) }
+    }
+
+    /// For native slash commands and interactive launches, keep the input buffer
+    /// intact. Give system-level channels routing guidance only, never note text.
+    public func attach(to spec: inout CommandSpec, agent: AgentKind,
+                       permission: PermissionLevel, codexInstructions: String? = "") throws -> RulesDirectory? {
+        spec.environment.merge(environment) { _, new in new }
+        for directory in try prepare(permission: permission) { spec.arguments += ["--add-dir", directory] }
+        let instructions = guide(permission: permission)
+        switch agent {
+        case .claudeCode:
+            spec.arguments += ["--append-system-prompt", instructions]
+        case .codex:
+            guard let codexInstructions else { return nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let combined = codexInstructions.isEmpty ? instructions : codexInstructions + "\n\n" + instructions
+            let quoted = String(decoding: try encoder.encode(combined), as: UTF8.self)
+            spec.arguments += ["-c", "developer_instructions=\(quoted)"]
+        case .antigravity:
+            let rules = try RulesDirectory()
+            try instructions.write(to: rules.folder.appendingPathComponent(agent.instructionsFileName),
+                                   atomically: true, encoding: .utf8)
+            spec.arguments += ["--add-dir", rules.folder.path]
+            return rules
+        }
+        return nil
+    }
+}

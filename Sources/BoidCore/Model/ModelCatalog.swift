@@ -34,15 +34,17 @@ public struct ModelOption: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct AgentCommand: Equatable, Sendable, Identifiable {
-    public let id: String
-    public let description: String
-}
-
 public struct ModelCatalog: Equatable, Sendable {
+    public struct UpdateRequirement: Equatable, Sendable {
+        public let name: String
+        public let minimumVersion: String
+    }
+
     public let agent: AgentKind
     public let options: [ModelOption]
     public private(set) var commands: [AgentCommand] = []
+    public private(set) var cliVersion: String?
+    public private(set) var updateRequirements: [UpdateRequirement] = []
 
     public init(agent: AgentKind, options: [ModelOption]) {
         self.agent = agent
@@ -61,10 +63,11 @@ public struct ModelCatalog: Equatable, Sendable {
         return Effort.supported(by: agent)
     }
 
-    public static func parse(_ data: Data, agent: AgentKind) -> ModelCatalog? {
+    public static func parse(_ data: Data, agent: AgentKind, claudeModelCache: Data? = nil) -> ModelCatalog? {
         typealias Object = [String: Any]
         var options: [ModelOption] = []
         var commands: [AgentCommand] = []
+        var cliVersion: String?
         func levels(_ names: [String]) -> [Effort] {
             Effort.allCases.filter { names.contains($0.rawValue) && (agent == .codex || $0 != .ultra) }
         }
@@ -85,19 +88,12 @@ public struct ModelCatalog: Equatable, Sendable {
                   let response = json["response"] as? Object, response["subtype"] as? String == "success",
                   let result = response["response"] as? Object,
                   let rows = result["models"] as? [Object] else { return nil }
-            // The initialize response also advertises non-interactive commands.
-            // Keep private commands and account-management actions out of suggestions.
-            var seen = Set<String>()
-            for entry in result["commands"] as? [Object] ?? [] {
-                guard let name = entry["name"] as? String, !name.isEmpty, !name.hasPrefix("_"),
-                      name.allSatisfy({ $0.isLetter || $0.isNumber || "-_:.".contains($0) }),
-                      !["clear", "heapdump", "extra-usage", "usage-credits", "workflow-launch-exec"].contains(name),
-                      seen.insert(name).inserted else { continue }
-                commands.append(.init(id: name, description: entry["description"] as? String ?? ""))
-            }
+            commands = AgentCommand.claude(result)
+            cliVersion = result["claude_code_version"] as? String
             let recommended = rows.first { $0["value"] as? String == "default" }?["resolvedModel"] as? String
             for row in rows {
-                guard let alias = row["value"] as? String, alias != "default", !alias.isEmpty else { continue }
+                guard let alias = row["value"] as? String, alias != "default", !alias.isEmpty,
+                      row["disabled"] as? Bool != true, !alias.hasPrefix("cc-update-required-") else { continue }
                 let id = row["resolvedModel"] as? String ?? alias
                 let supported = row["supportedEffortLevels"] as? [String]
                 let fallback = row["supportsEffort"] as? Bool == true ? Effort.supported(by: agent) : []
@@ -135,7 +131,37 @@ public struct ModelCatalog: Equatable, Sendable {
         }
         var catalog = ModelCatalog(agent: agent, options: options)
         catalog.commands = commands
+        catalog.cliVersion = cliVersion
+        if let cliVersion, let claudeModelCache {
+            catalog.updateRequirements = catalog.claudeUpdates(claudeModelCache, version: cliVersion)
+        }
         return catalog.options.isEmpty ? nil : catalog
+    }
+
+    // Claude omits version-gated models from initialize. These local notices
+    // are advisory only. Never use a cached label or placeholder as a model ID.
+    private func claudeUpdates(_ data: Data, version: String) -> [UpdateRequirement] {
+        struct Cache: Decodable {
+            struct Notice: Decodable {
+                let value: String?
+                let disabled: Bool?
+                let label: String?
+                let description: String?
+            }
+            let additionalModelOptionsCache: [Notice]
+        }
+        guard let cache = try? JSONDecoder().decode(Cache.self, from: data) else { return [] }
+        var seen = Set(options.map { $0.name.lowercased() })
+        return cache.additionalModelOptionsCache.compactMap { row in
+            guard row.disabled == true, row.value?.hasPrefix("cc-update-required-") == true,
+                  let label = row.label, let message = row.description,
+                  let range = message.range(of: #"\b\d+\.\d+\.\d+\b"#, options: .regularExpression) else { return nil }
+            let minimum = String(message[range])
+            let name = label.replacingOccurrences(of: " (disabled)", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard version.compare(minimum, options: .numeric) == .orderedAscending,
+                  !name.isEmpty, seen.insert(name.lowercased()).inserted else { return nil }
+            return UpdateRequirement(name: name, minimumVersion: minimum)
+        }
     }
 
     private static func codexName(_ label: String) -> String {

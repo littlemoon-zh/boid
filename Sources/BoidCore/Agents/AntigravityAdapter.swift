@@ -1,14 +1,6 @@
 import Foundation
 
-/// Drives the Antigravity CLI headless:
-/// `agy --output-format stream-json [--model m] [--conversation id] -p <prompt>`.
-///
-/// Notes from the docs and issue tracker (to re-check on a real install):
-/// - `-p` consumes the next argument as the prompt, so it goes last.
-/// - stdin must be closed, or `agy -p` can hang / print nothing when not on a TTY.
-///   `ProcessRunner` always connects stdin to /dev/null.
-/// - Multi-account isolation is undocumented; overriding HOME per account is the
-///   current guess, so `isolateAccountsWithHome` is opt-in.
+/// Antigravity Agent Client Protocol server over stdio.
 public struct AntigravityAdapter: AgentAdapter {
     public let kind = AgentKind.antigravity
     public var binary: String
@@ -23,17 +15,22 @@ public struct AntigravityAdapter: AgentAdapter {
 
     public func command(for request: LaunchRequest) -> CommandSpec {
         let (executable, leading) = Executable.resolve(binary)
-        var args = leading + ["--output-format", "stream-json"]
-        if let model = request.model { args += ["--model", model] }
-        if let effort = request.effort { args += ["--effort", effort.clamped(to: .antigravity).rawValue] }
-        if let resume = request.resumeID { args += ["--conversation", resume] }
-        if let permission = request.permission ?? (skipPermissions ? .full : nil) {
-            args += Self.modeArguments(permission)
-        }
-        args += ["-p", request.prompt]
+        let permission = request.permission ?? (skipPermissions ? .full : nil)
+        var args = leading + ["acp"] + request.directoryArguments
+        if permission == .full { args.append("--dangerously-skip-permissions") }
         var env = request.environment
         if isolateAccountsWithHome, let account = request.account { env["HOME"] = account.configDir }
-        return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
+        var spec = CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
+        spec.transport = .antigravity(mode: permission.map(Self.acpMode) ?? "default")
+        return spec
+    }
+
+    static func acpMode(_ permission: PermissionLevel) -> String {
+        switch permission {
+        case .readOnly, .manual: "plan"
+        case .edit: "accept-edits"
+        case .full: "default" // Full access uses the explicit process flag.
+        }
     }
 
     static func modeArguments(_ permission: PermissionLevel) -> [String] {
@@ -157,7 +154,7 @@ public final class AntigravityParser: AgentEventParser {
         } else if !sawOutput {
             // Known agy bug: print mode can exit 0 with nothing on stdout.
             events.append(.completed(result: "Antigravity printed nothing. Run `agy update`, then try again; "
-                                     + "if it keeps happening, run the same prompt with `agy -p` in Terminal to see the error.",
+                                     + "if it keeps happening, check the session in Terminal.",
                                      isError: true, usage: nil))
         }
         return events

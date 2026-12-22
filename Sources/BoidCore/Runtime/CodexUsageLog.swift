@@ -13,9 +13,18 @@ struct CodexUsageLog {
     var entries: [Entry] = []
 
     static func read(id: String, created: Date, home: URL) -> Self {
+        rollout(id: id, created: created, home: home).map(parse) ?? Self()
+    }
+
+    static func home(configDir: String?) -> URL {
+        (configDir ?? ShellEnvironment.current["CODEX_HOME"]).map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+    }
+
+    static func rollout(id: String, created: Date, home: URL) -> Data? {
         // Only open the exact thread under this account. A UUIDv7's first 48 bits
         // give the creation time even if Boid first saw the thread on a later day.
-        guard let uuid = UUID(uuidString: id) else { return Self() }
+        guard let uuid = UUID(uuidString: id) else { return nil }
         let key = uuid.uuidString.lowercased()
         var day = created
         if key[key.index(key.startIndex, offsetBy: 14)] == "7",
@@ -33,9 +42,9 @@ struct CodexUsageLog {
                       $0.lastPathComponent.hasPrefix("rollout-") && $0.lastPathComponent.hasSuffix("-\(key).jsonl")
                   }),
                   let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { continue }
-            return parse(data)
+            return data
         }
-        return Self()
+        return nil
     }
 
     static func parse(_ data: Data) -> Self {

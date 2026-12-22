@@ -99,13 +99,13 @@ final class ProjectsTests: XCTestCase {
                                                            "--permission-mode", "plan"])
         let codex = CodexAdapter().command(for: LaunchRequest(prompt: "p", workdir: "/w", effort: .max,
                                                                permission: .full))
-        XCTAssertEqual(codex.arguments, ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox",
-                                         "danger-full-access", "-c", "model_reasoning_effort=\"xhigh\"", "p"])
+        XCTAssertEqual(codex.arguments, ["codex", "app-server", "--listen", "stdio://"])
+        XCTAssertEqual(codex.transport, .codex(sandbox: "danger-full-access"))
         let agy = AntigravityAdapter().command(for: LaunchRequest(prompt: "p", workdir: "/w", effort: .low,
                                                                    permission: .edit,
                                                                    environment: ["BOID_HOME": "/b"]))
-        XCTAssertEqual(agy.arguments, ["agy", "--output-format", "stream-json", "--effort", "low",
-                                       "--mode", "accept-edits", "-p", "p"])
+        XCTAssertEqual(agy.arguments, ["agy", "acp"])
+        XCTAssertEqual(agy.transport, .antigravity(mode: "accept-edits"))
         XCTAssertEqual(agy.environment, ["BOID_HOME": "/b"])
     }
 
@@ -160,6 +160,33 @@ final class BotEngineTests: XCTestCase {
         let brief = try String(contentsOfFile: XCTUnwrap(botSession?.workdir) + "/CLAUDE.md", encoding: .utf8)
         XCTAssertTrue(brief.contains("/opt/boid/boidctl session new"))
         XCTAssertTrue(brief.contains("--by \(bot.id)"))
+    }
+
+    func testAnExistingBotGetsUpdatedInstructionsOnResume() async throws {
+        let (store, manager, engine, adapter) = try makeEngine()
+        await engine.start()
+        let bot = try await engine.createBot(Bot(name: "General"))
+        try await engine.send(botID: bot.id, text: "hello")
+        let saved = try await store.bot(id: bot.id)
+        let id = try XCTUnwrap(saved?.sessionID)
+        await manager.wait(for: id)
+        let original = try await store.session(id: id)
+        let folder = try XCTUnwrap(original?.workdir)
+        let old = Instructions.merge(existing: "", block: "Prior instructions requiring a project")
+        try old.write(toFile: folder + "/CLAUDE.md", atomically: true, encoding: .utf8)
+        try await engine.send(botID: bot.id, text: "delegate research")
+        let sent = await eventually { adapter.requests.count == 2 }
+        XCTAssertTrue(sent)
+        let resumed = try XCTUnwrap(adapter.requests.last)
+        XCTAssertNotNil(resumed.resumeID)
+        XCTAssertEqual(resumed.resumeID, original?.externalID)
+        XCTAssertTrue(resumed.prompt.contains("session new --by \(bot.id) --agent claude"))
+        XCTAssertTrue(resumed.prompt.hasSuffix("delegate research"))
+        let answered = try await eventually { try await store.conversation(botID: bot.id).count == 4 }
+        XCTAssertTrue(answered)
+        let userMessages = try await store.conversation(botID: bot.id).filter { $0.sender == Address.human }
+        XCTAssertEqual(userMessages.map(\.body), ["hello", "delegate research"])
+        await engine.stop()
     }
 
     func testAReportingBotPostsANoteWhenItsSessionFinishes() async throws {

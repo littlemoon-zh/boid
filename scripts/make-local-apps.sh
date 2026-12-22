@@ -13,6 +13,13 @@ make_local_copy() {
     local app="dist/$name.app"
     local plist="$app/Contents/Info.plist"
     ditto dist/boid.app "$app"
+    # Local copies use ad hoc signatures and cannot share a signed helper's
+    # designated requirement. Use the standalone executable instead.
+    local host="$app/Contents/Helpers/Boid Agents.app"
+    if [[ -f "$host/Contents/MacOS/boidd" ]]; then
+        cp "$host/Contents/MacOS/boidd" "$app/Contents/MacOS/boidd"
+        rm -rf "$host"
+    fi
     plutil -replace CFBundleIdentifier -string "io.github.littlemoon-zh.boid.$suffix" "$plist"
     plutil -replace CFBundleDisplayName -string "$name" "$plist"
     plutil -replace CFBundleName -string "$name" "$plist"

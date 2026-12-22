@@ -68,7 +68,7 @@ final class SessionManagerTests: XCTestCase {
 
     func testRateLimitFailsSessionAndCoolsAccount() async throws {
         let store = try BoidStore.inMemory()
-        let account = try await store.addAccount(agent: .claudeCode, name: "main", configDir: "/acc/main")
+        let account = try await store.addAccount(agent: .claudeCode, name: "main", configDir: try temporaryDirectory())
         let manager = SessionManager(store: store, adapters: [.claudeCode: ReplayAdapter(fixture: "claude-ratelimit.jsonl")])
         let session = try await manager.launch(goalID: nil, title: "t", agent: .claudeCode,
                                                prompt: "p", workdir: try temporaryDirectory())

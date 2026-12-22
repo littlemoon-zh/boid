@@ -213,6 +213,7 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     public var configDir: String
     public var state: AccountState
     public var cooldownUntil: Date?
+    public var removed: Bool?
     public var priority: Int
     public var createdAt: Date
 

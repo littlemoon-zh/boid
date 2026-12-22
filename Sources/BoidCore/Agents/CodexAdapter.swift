@@ -1,9 +1,6 @@
 import Foundation
 
-/// Drives Codex headless: `codex exec --json <prompt>`, resumed with
-/// `codex exec --json resume <thread_id> <prompt>`.
-///
-/// Account isolation: `CODEX_HOME` points at the account's directory.
+/// Codex app-server. Thread and turn options travel in JSON-RPC.
 public struct CodexAdapter: AgentAdapter {
     public let kind = AgentKind.codex
     public var binary: String
@@ -17,24 +14,19 @@ public struct CodexAdapter: AgentAdapter {
 
     public func command(for request: LaunchRequest) -> CommandSpec {
         let (executable, leading) = Executable.resolve(binary)
-        // Options go before the `resume` subcommand.
-        var args = leading + ["exec", "--json", "--skip-git-repo-check"]
-        if let sandbox = request.permission.map(Self.sandbox(for:)) ?? sandbox { args += ["--sandbox", sandbox] }
-        if let model = request.model { args += ["--model", model] }
-        if let effort = request.effort {
-            args += ["-c", "model_reasoning_effort=\"\(effort.clamped(to: .codex, model: request.model).rawValue)\""]
-        }
-        if let resume = request.resumeID {
-            args += ["resume", resume, request.prompt]
-        } else {
-            args += [request.prompt]
-        }
+        let args = leading + ["app-server", "--listen", "stdio://"]
+        let mode = request.permission.map(Self.sandbox(for:)) ?? sandbox
         var env = request.environment
         if let account = request.account { env["CODEX_HOME"] = account.configDir }
-        return CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
+        var spec = CommandSpec(executable: executable, arguments: args, environment: env, workdir: request.workdir)
+        spec.transport = .codex(sandbox: mode)
+        return spec
     }
 
     public func makeParser() -> any AgentEventParser { CodexParser() }
+    public func makeParser(savingImagesTo directory: URL) -> any AgentEventParser {
+        CodexParser(mediaDirectory: directory)
+    }
 
     static func sandbox(for level: PermissionLevel) -> String {
         switch level {
@@ -48,7 +40,11 @@ public struct CodexAdapter: AgentAdapter {
 public final class CodexParser: AgentEventParser {
     private var lastMessage = ""
 
-    public init() {}
+    private let images: ToolImages?
+
+    public init(mediaDirectory: URL? = nil) {
+        images = mediaDirectory.map(ToolImages.init(directory:))
+    }
 
     public func parse(line: String) -> [AgentEvent] {
         guard let json = JSONLine.object(line) else { return [] }
@@ -69,9 +65,12 @@ public final class CodexParser: AgentEventParser {
             switch item["type"] as? String {
             case "agent_message":
                 let text = item["text"] as? String ?? ""
-                guard !text.isEmpty else { return [] }
+                guard !text.isEmpty, !Self.isBrowserCompletion(text) else { return [] }
                 lastMessage = text
                 return [.text(text)]
+            case "mcp_tool_call":
+                let result = item["result"] as? [String: Any]
+                return images?.extract(result?["content"]) ?? []
             case "file_change":
                 let changes = item["changes"] as? [[String: Any]] ?? []
                 let paths = changes.compactMap { $0["path"] as? String }
@@ -105,6 +104,11 @@ public final class CodexParser: AgentEventParser {
         default:
             return [.other(type: type.isEmpty ? "unknown" : type)]
         }
+    }
+
+    public static func isBrowserCompletion(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .wholeMatch(of: /::browser-complete\{title="[^"\n]*"\}/) != nil
     }
 
     private func toolEvent(for item: [String: Any]) -> AgentEvent? {

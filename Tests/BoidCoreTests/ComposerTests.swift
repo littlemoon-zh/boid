@@ -34,6 +34,83 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(list.commands.first?.description, "Shorten")
     }
 
+    func testAgentCommandSourcesAndNamespacing() throws {
+        let input = Data("""
+        {"result":{"data":[{"skills":[
+          {"name":"ship","path":"/tools/ship","enabled":true,"description":"long","interface":{"shortDescription":"short"}},
+          {"name":"SHIP","path":"/tools/other","enabled":true},
+          {"name":"disabled","path":"/tools/disabled","enabled":false},
+          {"name":"invalid/name","path":"/tools/invalid","enabled":true},
+          {"name":"review","path":"/tools/review","enabled":true},
+          {"name":"missing","enabled":true}
+        ]}]}}
+        """.utf8)
+        let skills = try XCTUnwrap(AgentCommand.parse(input, agent: .codex))
+        XCTAssertEqual(skills.map(\.id), ["ship", "skill:review"])
+        XCTAssertEqual(skills.first?.description, "short")
+        XCTAssertEqual(skills.first?.skillPath, "/tools/ship")
+        XCTAssertEqual(skills.last?.skillName, "review")
+        let update = Data("""
+        {"params":{"update":{"sessionUpdate":"available_commands_update","availableCommands":[
+          {"name":"example:run","description":"Workflow"},{"name":"example:run"},{"name":"two words"}
+        ]}}}
+        """.utf8)
+        XCTAssertEqual(AgentCommand.parse(update, agent: .antigravity)?.map(\.id), ["example:run"])
+        XCTAssertNil(AgentCommand.parse(update, agent: .codex))
+        XCTAssertNil(AgentCommand.parse(input, agent: .claudeCode))
+    }
+
+    func testCodexCommandsUseProtocolAndRejectMissingSkills() async throws {
+        let fake = try FakeCLI()
+        let store = try BoidStore.inMemory()
+        let manager = await fake.manager(store: store)
+        var draft = NewSession.defaults(for: nil, prompt: "/plan first")
+        draft.setAgent(.codex)
+        draft.workdir = try temporaryDirectory()
+        let session = try await manager.open(draft)
+        await manager.wait(for: session.id)
+        for body in ["ordinary", "/probe some arguments", "/compact", "/review", "/review details", "/removed"] {
+            try await manager.send(sessionID: session.id, message: body)
+            await manager.wait(for: session.id)
+        }
+        let turns = try fake.launches()
+        XCTAssertEqual(turns.map(\.prompt), ["plan first", "default ordinary", "/fixture/probe/SKILL.md $probe some arguments",
+                                             "review uncommittedChanges", "review custom"])
+        XCTAssertEqual(Set(turns.map(\.pid)).count, 1)
+        let events = try await store.events(sessionID: session.id)
+        XCTAssertTrue(events.contains { $0.event == .text("Context compacted.") })
+        let state = try await store.session(id: session.id)
+        XCTAssertEqual(state?.status, .failed)
+        XCTAssertTrue(state?.summary.contains("unavailable") == true)
+    }
+
+    func testModelAndEffortReachNativeSessions() async throws {
+        let fake = try FakeCLI()
+        let store = try BoidStore.inMemory()
+        let manager = await fake.manager(store: store)
+        let selections: [(AgentKind, String, Effort)] = [
+            (.claudeCode, "opus", .xhigh),
+            (.codex, "gpt-6.3-astra", .ultra),
+            (.antigravity, "gemini-4-carbon-high", .high)
+        ]
+        for (agent, model, effort) in selections {
+            let prompt = "line one\n\"quoted\" 🪶"
+            var draft = NewSession.defaults(for: nil, prompt: prompt)
+            draft.setAgent(agent)
+            draft.model = model
+            draft.effort = effort
+            draft.workdir = try temporaryDirectory()
+            let session = try await manager.open(draft)
+            await manager.wait(for: session.id)
+            let turn = try XCTUnwrap(fake.launches().last)
+            XCTAssertEqual(turn.kind, agent.fakeName)
+            XCTAssertEqual(turn.model, model)
+            XCTAssertEqual(turn.effort, effort.rawValue)
+            XCTAssertEqual(turn.prompt, prompt)
+            XCTAssertFalse(turn.args.contains(prompt))
+        }
+    }
+
     func testSessionModeChangesOnResumeOnly() async throws {
         let fake = try FakeCLI()
         let store = try BoidStore.inMemory()
@@ -47,7 +124,7 @@ final class ComposerTests: XCTestCase {
             let stored = try await store.session(id: session.id)
             let original = try XCTUnwrap(stored?.externalID)
             let start = try XCTUnwrap(try fake.launches().last)
-            XCTAssertTrue(start.args.contains(agent == .codex ? "read-only" : "plan"))
+            XCTAssertEqual(start.mode, agent == .codex ? "read-only" : "plan")
             let modes: [PermissionLevel] = agent == .claudeCode ? [.manual, .edit, .readOnly] : [.edit, .readOnly]
             for mode in modes {
                 let count = try fake.launches().count
@@ -63,7 +140,7 @@ final class ComposerTests: XCTestCase {
                 case .codex: expected = mode == .edit ? "workspace-write" : "read-only"
                 case .antigravity: expected = mode == .edit ? "accept-edits" : "plan"
                 }
-                XCTAssertTrue(launch.args.contains(expected))
+                XCTAssertEqual(launch.mode, expected)
             }
         }
         let projectAfter = try await store.project(id: project.id)
@@ -103,6 +180,7 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(adapter.requests.first?.prompt, "/compact retain API choices")
         try await manager.send(sessionID: session.id, message: "/Users/example/Library")
         await manager.wait(for: session.id)
-        XCTAssertTrue(adapter.requests.last?.prompt.contains("remember this") == true)
+        XCTAssertTrue(adapter.requests.last?.instructions?.contains(paths.globalNotes.path) == true)
+        XCTAssertFalse(adapter.requests.last?.prompt.contains("remember this") == true)
     }
 }

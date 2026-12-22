@@ -8,12 +8,12 @@ public enum RunOutput: Sendable, Equatable {
 
 /// Runs one CLI process, splitting stdout into lines and feeding them to a parser.
 ///
-/// stdin is always /dev/null: boid never types into a CLI. Follow-up messages
-/// start a new run that resumes the CLI's session instead.
+/// Interactive protocols supply an input pipe. Replay adapters use /dev/null.
 public final class ProcessRunner: @unchecked Sendable {
     private let process = Process()
     private let lock = NSLock()
     private var started = false
+    private var stopping = false
     public let spec: CommandSpec
     /// How long to wait for stdout/stderr to close after the process exited.
     public let pipeGrace: TimeInterval
@@ -29,7 +29,7 @@ public final class ProcessRunner: @unchecked Sendable {
     public var processIdentifier: Int32 { process.processIdentifier }
 
     /// Starts the process. The stream finishes after the `.exited` element.
-    public func start(parser: any AgentEventParser) throws -> AsyncStream<RunOutput> {
+    public func start(parser: any AgentEventParser, input: Pipe? = nil) throws -> AsyncStream<RunOutput> {
         lock.lock()
         defer { lock.unlock() }
         precondition(!started, "ProcessRunner can only be started once")
@@ -37,16 +37,14 @@ public final class ProcessRunner: @unchecked Sendable {
 
         process.executableURL = URL(fileURLWithPath: spec.executable)
         process.arguments = spec.arguments
-        var environment = ShellEnvironment.current
-        for (key, value) in spec.environment { environment[key] = value }
-        process.environment = environment
+        process.environment = ShellEnvironment.applying(spec.environment, to: ShellEnvironment.current)
         process.currentDirectoryURL = URL(fileURLWithPath: spec.workdir, isDirectory: true)
 
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
-        process.standardInput = FileHandle.nullDevice
+        if let input { process.standardInput = input } else { process.standardInput = FileHandle.nullDevice }
 
         let (stream, continuation) = AsyncStream<RunOutput>.makeStream(bufferingPolicy: .unbounded)
         try process.run()
@@ -86,7 +84,10 @@ public final class ProcessRunner: @unchecked Sendable {
     /// running after `grace` seconds. (On Linux, Foundation can spawn children
     /// that ignore SIGTERM, so the fallback matters.)
     public func terminate(grace: TimeInterval = 2) {
-        guard process.isRunning else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopping, process.isRunning else { return }
+        stopping = true
         process.terminate()
         let pid = process.processIdentifier
         DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [self] in

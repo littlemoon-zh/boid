@@ -8,18 +8,59 @@ A native macOS workspace for Claude Code, Codex and Antigravity. Run sessions di
 
 ## Working in boid
 
-- Add a project with ⌘O. Press ⌘N or ⇧⌘N to open a blank session. Type immediately or change the agent, model, reasoning effort and permissions inline. Unsent drafts with text stay in the sidebar until you quit. Only the first send starts the CLI and creates a worktree if selected. Leave **Report To** at **Nobody** for an independent conversation. Use separate Git worktrees for parallel edits.
-- Type / or press ⌘/ to browse commands. Use ↑ and ↓ to navigate, Return to select and Esc to dismiss. Local controls such as **/permissions**, **/model**, **/effort** and **/cost** do not send a prompt. Claude Code also offers commands from the installed CLI. Selecting one fills the composer so you can add arguments before sending. Boid omits the memory prefix on native commands to keep the slash first.
-- In a Claude Code session, click **Plan Mode → Manual** or type **/manual** to leave planning without automatically approving file edits. **/plan** toggles planning. **/edit** lets Claude accept edits automatically. The change applies to the next message in this session. Some tools that require interactive approval may be skipped in chat.
+- Press ⌘N or ⇧⌘N to open a blank session. From All Sessions, it starts with **No Project**. Use the folder menu to switch before sending, or press ⌘O to add a project. Type immediately or change the agent, model, reasoning effort and permissions inline. Unsent drafts with text stay in the sidebar until you quit. Only the first send starts the CLI and creates a worktree if selected. Leave **Report To** at **Nobody** for an independent conversation. Use separate Git worktrees for parallel edits.
+- Type **/** or press **⌘/** in a session or bot. Use ↑ and ↓ to navigate. Click or press Tab to fill a command and add arguments. Return runs an exact command or completes a partial match. Esc closes the picker. During a turn, Return queues a command. Steer is for ordinary messages.
+- Claude Code and Antigravity supply their own command lists. Codex uses enabled skills from the current folder and account plus **/compact**, **/review** (uncommitted changes or custom instructions) and **/plan task** (one planning turn). A same-named Codex skill is available as **/skill:review**, for example. Use the refresh icon after installing a skill. Commands unavailable in chat stay in the draft. Some terminal-only commands need the interactive CLI.
+- In sessions, **/boid:** filters local actions like **/boid:model**, **/boid:effort**, **/boid:permissions** and **/boid:cost**. Short names work when the provider has no command with that name. In Claude Code, use **/boid:manual** to exit Plan Mode with manual approval, **/boid:plan** to toggle planning or **/boid:edit** to accept edits automatically. These settings apply to the next message.
 - For interactive approvals and the full CLI menus, choose **Terminal** (⇧⌘T). From a blank session in the current folder this opens a fresh CLI and leaves your unsent text in chat. Existing Claude Code and Codex sessions open as conversation copies in the same directory. Terminal messages stay in those copies, while file changes affect the same workspace. Antigravity resumes the original conversation, so sending in chat pauses until the terminal exits.
+- Select a bot to continue its main chat. Open **Threads** (⌥⌘B) to see the work it coordinates, or click a task in a reply. Click the bot's name at the top or press ⌘[ to return. All Sessions and project boards still include delegated work.
+- In long sessions and bot chats, hover over a tick in the left margin to preview a turn. Click to jump or use the bookmark to mark it locally. Scroll over the ticks to browse older turns. While you read, new replies stay below. Click the down arrow to catch up.
+- Replies render Markdown. Click a local Markdown report to preview it in Boid, or use the context menu to copy the original reply. Other local file links reveal the file in Finder.
 - Click the model name in the composer to search by name or ID. The same picker is available in project settings and bot settings. Codex supplies its visible models through `model/list`, Claude Code supplies versioned choices at initialization and Antigravity lists models with `agy models`. Variants for different effort levels appear under one model name. Use the refresh button after changing CLI logins, or **Other Model…** to enter an ID directly.
-- Create a bot with the **+** beside **Bots**. Give it projects and choose its own model and effort. Selecting its name shows the sessions that report to it. Turn off **Wake on task updates** for local notifications in chat without a follow-up model call. The app must be running to process queued work.
-- The footer shows **remaining** plan quota for each installed CLI. Click a provider for usage, local reset times and model groups. The bar follows the active CLI logins, even when a particular session has a separate account. It refreshes every five minutes and on request. Demo quotas are examples.
+- Create a bot with the **+** beside **Bots**. Choose its model and effort. A bot can delegate research, writing and other standalone tasks immediately. Give it project access when a task needs that project's files. Selecting its name shows the sessions that report to it. Turn off **Wake on task updates** for local notifications in chat without a follow-up model call. Open Boid once to start the background service.
+- The footer shows **remaining** plan quota for each installed CLI. Click a provider for usage, local reset times and model groups. The bar follows the selected conversation’s profile or the one proposed for a new session. It refreshes every five minutes and on request. Demo quotas are examples.
 - Click **API** above the composer to compare session totals and the last turn in USD. Boid uses the CLI's reported cost when available and otherwise applies bundled token rates. For Codex it reads the matching local thread's usage and settings, prices each request separately and excludes cached tokens from ordinary input. **≈** marks incomplete usage details and **—** means a complete price is unavailable. API estimates do not measure subscription charges.
 - Search with ⌘F. Review uncommitted changes with **+/−**. **Hand Off** starts a linked conversation in the same folder with read-only access selected by default. Review the editable excerpt before sending it to another agent.
-- Open **Memory** with ⇧⌘M. Global notes are shared with all agents. Project notes apply to workers across that project's worktrees. A bot's notes are included in its own instructions. Right-click a reply to review it before saving. Notes are local Markdown files and may be sent to the selected provider as context. Avoid secrets.
+- Open **Global Memory** with ⇧⌘M. Pick a project or bot in the sidebar, or open **Project Memory** from the project’s context menu. Click the path at the bottom to copy it or open the location in Finder. Right-click a reply to review it and choose where to save it.
 
-Bots use the CLI's full-access mode from their own working directory. Project assignments govern delegation through boidctl. They do not sandbox the bot's shell. Use trusted projects and instructions.
+### Background work and handoff
+
+- The Mac app starts `boidd` on demand under the current login. It owns the native CLI pipes, bot deliveries and session queues. Quit or update the app and reopen it to reconnect. A newer build takes over after active work finishes. Without clients, the service exits after about two idle minutes. Run `boidctl runtime status` to inspect it. In the same data directory, use `boidctl queue <id> "…"`, `steer <id> "…"`, `stop <id>` or `resume-queue <id>`.
+- Stop work explicitly before quitting if you want it to end. Detached execution covers chat sessions and bots. Interactive Terminal tabs stay in the UI process. Logging out, restarting the Mac or killing the service can interrupt work. After an unexpected stop, check the files and paused session queue before continuing. Bot deliveries waiting in service memory can be lost.
+- In **Settings → Accounts**, add existing signed-in Claude Code or Codex configuration folders. The CLI owns authentication. New sessions use an available, least busy profile. Existing sessions stay with their login. **Retry with another profile** is off by default. With two or more profiles it can retry a first prompt once after a quota rejection before work begins. Only enable it for accounts allowed to share the prompt and project context. Antigravity uses its current CLI login.
+- **Hand Off** opens a draft for review or continuation. Select the receiving agent, inspect or remove the excerpt, and send when ready. The original session stays intact. The new conversation shares its folder, so use care granting write access while other agents are editing. Credential filters are incomplete. Check the text for private information.
+
+The helper and matching `boidctl` live under the profile’s `daemon-host.noindex` folder. The login job is temporary. For a Developer ID build, set `BOID_SIGN_IDENTITY` to the signing identity when packaging. Ad hoc builds can prompt for macOS permissions again after upgrades. Sparkle’s update signature is independent of macOS app signing.
+
+### Project defaults
+
+In a project session an agent can inspect settings, apply a requested change and check the result. The executable path is available as `$BOIDCTL`. For example, to pin Claude Code with Opus and high effort for new sessions, run
+
+```sh
+"$BOIDCTL" project config
+"$BOIDCTL" project set --agent claude --model opus --effort high
+"$BOIDCTL" project config
+```
+
+Bots must specify an assigned project with `--project <name|id|path>`. Workers can only target their own project. Read-only sessions cannot use `project set`. These checks govern the command. The CLI and operating system determine filesystem access.
+
+Project Settings and the command share `~/.boid/projects/<project-id>/defaults.json` (Boid Local uses `~/.boid/local/projects/`). You can also edit this file directly. It accepts `{"agent":"claude","model":"opus","effort":"high"}`. Only the agent is required. The file cannot grant permissions or change bot access. Boid reads the original project defaults if the override is missing or invalid.
+
+The app refreshes within a few seconds. Changes apply to new sessions. Existing drafts and running sessions keep their choices. Use `--model default --effort default` to clear the pins. Without a pinned model the composer prefers your last model and effort for that agent.
+
+### Shared memory
+
+Boid supplies folder locations and their audiences. Agents use their native file tools to decide what to read, keep, reorganize or revise. Boid does not preload file contents or require a particular filename, index or format. This follows the [memory folder example in Anthropic’s harness design article](https://claude.com/resources/articles/harnessing-claudes-intelligence).
+
+Personal memory lives in `~/.boid/memory/`, with a separate `~/.boid/local/memory/` for Boid Local.
+
+- `global/` is shared across agents and bots.
+- `projects/<project-id>/` is shared by sessions in that project, including worktrees.
+- `bots/<bot-id>/` is for the bot itself. Its delegated sessions get the normal session folders.
+
+In Edit mode Boid adds just the applicable memory folders to the CLI workspace. Read-only launches receive no additional writable memory folders. The CLI controls rule discovery, approvals and file access. Boid leaves CLI-private memories alone. Agents may send information they read to a provider, so keep secrets out of these folders.
+
+Bots use the CLI's full-access mode from their own working directory. Standalone workers get separate folders under `$BOID_HOME/runs/` and receive global memory. Project assignments govern project delegation through boidctl. They do not sandbox the bot's shell. Use trusted projects and instructions.
 
 ## Layout
 
@@ -27,12 +68,14 @@ Bots use the CLI's full-access mode from their own working directory. Project as
 Package.swift          Core package: no dependencies, builds and tests on macOS and Linux
 Sources/
   BoidCore/
+    Daemon/            Local socket, commands, live snapshots and crash recovery
     Storage/           SQLite wrapper, schema migrations, BoidStore (actor)
     Model/             Goal / Session / Account / MailMessage, session state machine, board ordering
     Agents/            AgentEvent; adapters and stream parsers for Claude Code, Codex, Antigravity
     Runtime/           ProcessRunner, SessionManager (start, resume, stop), Instructions
                        (writes CLAUDE.md / AGENTS.md / GEMINI.md), login-shell environment, BoidPaths
   CSQLite/             Links the system libsqlite3 on Linux
+  boidd/               Per-profile background service for chat sessions and bots
   boidctl/             Command-line tool: start sessions and view the board without the app
 Tests/BoidCoreTests/   Unit tests plus recorded event streams from the three CLIs (Fixtures/)
 App/                   The macOS app (its own package; depends on BoidCore and Sparkle)
@@ -56,6 +99,9 @@ scripts/package-app.sh 0.0.1 1  # package into dist/
 scripts/make-local-apps.sh      # optional copies for testing on this Mac
 open "dist/Boid Demo.app"       # throwaway data and simulated CLIs
 open "dist/Boid Local.app"      # real CLIs, separate boid-local data directory
+# Queue a standalone session for Boid Local
+BOID_HOME="$HOME/Library/Application Support/boid-local" \
+  swift run boidctl session new --agent claude "Research color science in photography"
 swift run boidctl run claude "What's in this folder?" --cwd ~/some/project
 swift run boidctl board         # the board, in the terminal
 swift run boidctl parse codex recorded.jsonl   # check a recorded stream against the parser
@@ -63,17 +109,31 @@ swift run boidctl parse codex recorded.jsonl   # check a recorded stream against
 
 The two local test bundles disable automatic updates. Open them using Finder or `open` so macOS applies their environment settings.
 
-The regular app stores data in `~/Library/Application Support/boid/` (override with `BOID_HOME`). `boid.sqlite` holds runtime state, and `runs/<session-id>/` is the working folder of sessions that weren't given one.
+On first use, Boid copies existing notes from the old runtime directory without replacing any newer files. Demos and custom `BOID_HOME` directories keep their own isolated `memory/` subfolder.
+
+The regular app stores runtime data in `~/Library/Application Support/boid/` (override with `BOID_HOME`). `boid.sqlite` holds runtime state, and `runs/<session-id>/` is the working folder of sessions that weren't given one.
 
 ## How each CLI is driven
 
 | Agent | Command | Resume | Account isolation |
 | --- | --- | --- | --- |
-| Claude Code | `claude -p <task> --output-format stream-json --verbose` | `--resume <session_id>` | `CLAUDE_CONFIG_DIR` |
-| Codex | `codex exec --json --skip-git-repo-check --sandbox workspace-write <task>` | `codex exec --json … resume <thread_id> <task>` | `CODEX_HOME` |
-| Antigravity | `agy --output-format stream-json -p <task>` | `--conversation <id>` | to be verified (optional: a HOME per account) |
+| Claude Code | `claude --input-format stream-json --output-format stream-json --verbose --replay-user-messages` | `--resume <session_id>` | `CLAUDE_CONFIG_DIR` |
+| Codex | `codex app-server --listen stdio://` | `thread/resume` → `turn/start` | `CODEX_HOME` |
+| Antigravity | `agy acp` | `session/resume` or `session/load` → `session/prompt` | Current CLI login |
 
-Every CLI gets `/dev/null` as stdin (`agy -p` can hang otherwise when not on a terminal), and runs with the login shell's environment so that a Finder-launched app finds the CLIs on your PATH. Sending a message to a session starts a new run that resumes the same CLI session.
+Chat uses each CLI's bidirectional protocol over standard input and output. User messages travel as JSON, with memory guidance in a separate instruction channel. A provider's completion message ends one turn. Boid keeps up to six idle connections for two minutes. After a disconnect or a change of settings it resumes the saved provider session. A disconnect during delivery fails the turn without automatically retrying it.
+
+While an agent is working, press Return to **Queue** a follow-up or ⌘Return to **Steer** the current conversation. Both actions are available in bot and session chats. Steer uses another Claude input, a Codex `turn/steer` for the current turn ID, or an Antigravity `session/prompt` in the same ACP session. A running tool or an answer already being generated may finish first. Boid never silently retries a rejected or uncertain steer.
+
+Session queues run in order after successful completion. Remove pending messages above the composer. Stop and errors leave undispatched messages paused in SQLite until you resume or remove them. Use Terminal for interactive approvals and the full CLI interface.
+
+Run `BOID_LIVE_DAEMON_TESTS=1 swift test --filter RuntimeServiceTests` for real client reconnects, steering, queues and a Claude-to-Codex handoff. This consumes provider quota.
+
+Run `BOID_LIVE_SLASH_TESTS=1 swift test --filter SlashLiveTests` to test temporary project skills in real sessions and bots, Codex compaction, planning and inline review. This uses your CLI accounts and consumes quota. `BOID_LIVE_SLASH_TESTS=1 swift test --package-path App --filter SlashComposerTests` checks command discovery without sending a prompt.
+
+Run `BOID_LIVE_TESTS=1 swift test --filter SteeringLiveTests` to check a steering input and two queued follow-ups per provider. Add `BOID_LIVE_BURST=1` for two consecutive steering inputs. Use `BOID_LIVE_BOT_TESTS=1 swift test --filter BotSteeringLiveTests` to exercise the bot delivery path in temporary folders with the app's normal bot permissions. These tests use real CLI accounts and consume quota.
+
+Run `BOID_LIVE_TESTS=1 swift test --filter NativeLiveTests` to exercise three turns per installed provider, including a forced reconnect. This uses your CLI accounts and consumes quota. Ordinary tests use simulated agents.
 
 ## Languages
 
@@ -83,7 +143,7 @@ The app follows the system language (English or Simplified Chinese). You can ove
 
 - `ci.yml`: every push builds and tests on Linux (BoidCore, boidctl) and macOS (core + packaged app). Compiler errors show up as annotations on the check.
 - `release.yml`: every merge to `main` publishes `v0.1.<n>` to GitHub Releases with a `.dmg`, an update `.zip` and `appcast.xml`.
-- Update signing: updates are signed with an EdDSA key. The private key is the Actions secret `SPARKLE_ED_PRIVATE_KEY`; the public key is in `App/Info.plist`. Without the secret, releases still ship the `.dmg` but no appcast.
+- Update signing: updates are signed with an EdDSA key. The private key is the Actions secret `SPARKLE_ED_PRIVATE_KEY`; the public key is in `App/Info.plist`. A missing secret stops the release before publication.
 - The app is ad-hoc signed only, not notarized.
 
 ## Plan data

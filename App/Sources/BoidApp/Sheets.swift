@@ -27,7 +27,7 @@ struct ProjectSettings: View {
                         var updated = project
                         updated.defaultModel = id
                         updated.defaultEffort = effort
-                        Task { await model.update(updated) }
+                        Task { await model.update(updated, replacing: project) }
                     }
                     Picker("Permissions", selection: binding(\.defaultPermission)) {
                         ForEach(PermissionLevel.choices(for: project.defaultAgent)) { Text($0.title(for: project.defaultAgent)).tag($0) }
@@ -81,7 +81,7 @@ struct ProjectSettings: View {
                     updated.defaultModel = nil
                     updated.defaultEffort = updated.defaultEffort?.clamped(to: updated.defaultAgent)
                 }
-                Task { await model.update(updated) }
+                Task { await model.update(updated, replacing: project) }
             }
         )
     }
@@ -118,7 +118,8 @@ struct BotSheet: View {
                     Text("Switching agents starts a new CLI conversation. Saved notes and chat history stay here.")
                         .font(.callout).foregroundStyle(Theme.muted)
                 }
-                ModelControls(agent: bot.agent, model: bot.model, effort: bot.effort, inForm: true) { id, effort in
+                let conversation = bot.sessionID.flatMap { model.botSessionByID[$0] }
+                ModelControls(agent: bot.agent, model: bot.model, effort: bot.effort, botSession: conversation, inForm: true) { id, effort in
                     bot.model = id
                     bot.effort = effort
                 }
@@ -128,10 +129,9 @@ struct BotSheet: View {
                 .pickerStyle(.segmented)
                 .tint(Theme.ink)
                 Text(bot.proactivity.explanation).font(.caption).foregroundStyle(.secondary)
-                Section("Projects It Can Work In") {
-                    if model.projects.isEmpty {
-                        Text("Add a project first; you can allow it later.").foregroundStyle(.secondary)
-                    }
+                Section {
+                    Text("This bot can start standalone sessions. Select projects only when it needs their files.")
+                        .font(.callout).foregroundStyle(.secondary)
                     ForEach(model.projects) { project in
                         Toggle(isOn: Binding(
                             get: { bot.projectIDs.contains(project.id) },
@@ -142,6 +142,8 @@ struct BotSheet: View {
                             Text(verbatim: project.name)
                         }
                     }
+                } header: {
+                    Text("Project Access (Optional)")
                 }
                 Section("Personality (SOUL.md)") {
                     TextEditor(text: $bot.soul)
@@ -164,7 +166,6 @@ struct BotSheet: View {
                         if existing == nil { await model.createBot(ready) }
                         else { await model.update(ready) }
                     }
-                    model.showBots = true
                     dismiss()
                 }
                 .buttonStyle(PrimaryButton())

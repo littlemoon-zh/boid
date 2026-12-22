@@ -19,8 +19,9 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(list.options[1].selection(effort: .ultra).effort, .low)
         let selected = list.options[0].selection(effort: .ultra)
         let args = CodexAdapter().command(for: .init(prompt: "task", workdir: "/w", model: selected.model, effort: selected.effort)).arguments
-        XCTAssertTrue(args.contains("gpt-6.3-astra"))
-        XCTAssertTrue(args.contains(#"model_reasoning_effort="ultra""#))
+        XCTAssertEqual(selected.model, "gpt-6.3-astra")
+        XCTAssertEqual(selected.effort, .ultra)
+        XCTAssertEqual(args, ["codex", "app-server", "--listen", "stdio://"])
         XCTAssertFalse(args.contains("row-1"))
     }
 
@@ -43,6 +44,50 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(list.efforts(for: "older"), [])
     }
 
+    func testClaudeUpdateRequirementsAreNotSelectableAndExpireOnUpgrade() throws {
+        let reply = #"""
+        {"response":{"subtype":"success","response":{"claude_code_version":"2.1.99","models":[
+          {"value":"default","resolvedModel":"claude-opus-5-5"},
+          {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},
+          {"value":"cc-update-required-1","displayName":"Opus 5.6 (disabled)"},
+          {"value":"locked","displayName":"Locked","disabled":true}
+        ]}}}
+        """#
+        let cache = Data(#"""
+        {"additionalModelOptionsCache":[
+          {"value":"cc-update-required-1","disabled":true,"label":"Opus 5.6 (disabled)","description":"Update to 2.1.354+ to use Opus 5.6"},
+          {"value":"cc-update-required-2","disabled":true,"label":"Sonnet 5.6 (disabled)","description":"Update to 2.1.354+ to use Sonnet 5.6"},
+          {"value":"cc-update-required-3","disabled":true,"label":"Opus 5.5 (disabled)","description":"Update to 2.1.354+"},
+          {"value":"unknown","disabled":true,"label":"Other","description":"Requires 2.1.354"},
+          {"value":"cc-update-required-4","disabled":true,"label":"Missing version"}
+        ]}
+        """#.utf8)
+        let old = try XCTUnwrap(ModelCatalog.parse(Data(reply.utf8), agent: .claudeCode, claudeModelCache: cache))
+        XCTAssertEqual(old.cliVersion, "2.1.99")
+        XCTAssertEqual(old.options.map(\.id), ["claude-opus-5-5"])
+        XCTAssertEqual(old.updateRequirements.map(\.name), ["Opus 5.6", "Sonnet 5.6"])
+        XCTAssertEqual(old.updateRequirements.map(\.minimumVersion), ["2.1.354", "2.1.354"])
+        let upgraded = reply.replacingOccurrences(of: "2.1.99", with: "2.1.354")
+        let new = try XCTUnwrap(ModelCatalog.parse(Data(upgraded.utf8), agent: .claudeCode, claudeModelCache: cache))
+        XCTAssertTrue(new.updateRequirements.isEmpty)
+        let broken = try XCTUnwrap(ModelCatalog.parse(Data(reply.utf8), agent: .claudeCode, claudeModelCache: Data()))
+        XCTAssertEqual(broken.options, old.options)
+        XCTAssertTrue(broken.updateRequirements.isEmpty)
+    }
+
+    func testClaudeLatestAliasAndRecommendedModelCanDiffer() throws {
+        let reply = Data(#"""
+        {"response":{"subtype":"success","response":{"claude_code_version":"2.1.355","models":[
+          {"value":"default","resolvedModel":"claude-opus-5-5"},
+          {"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","supportedEffortLevels":["low","xhigh","max"]},
+          {"value":"claude-opus-5-5","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"}
+        ]}}}
+        """#.utf8)
+        let list = try XCTUnwrap(ModelCatalog.parse(reply, agent: .claudeCode))
+        XCTAssertEqual(list.option(for: "opus")?.selection(effort: .xhigh).model, "claude-opus-5-6")
+        XCTAssertEqual(list.options.filter(\.recommended).map(\.name), ["Opus 5.5"])
+    }
+
     func testAntigravityGroupsExactVariantIDsAndPreservesOtherLabels() throws {
         let reply = Data("""
         Fetching available models...
@@ -60,7 +105,7 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(chosen.model, "gemini-4-carbon-high")
         XCTAssertEqual(chosen.effort, .high)
         let args = AntigravityAdapter().command(for: .init(prompt: "task", workdir: "/w", model: chosen.model, effort: chosen.effort)).arguments
-        XCTAssertEqual(Array(args.suffix(6)), ["--model", "gemini-4-carbon-high", "--effort", "high", "-p", "task"])
+        XCTAssertEqual(args, ["agy", "acp"])
     }
 
     func testUnknownModelAndUnavailableCatalog() {

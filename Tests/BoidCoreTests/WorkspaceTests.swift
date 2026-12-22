@@ -40,6 +40,73 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(recorded.map(\.body), ["Read the project\nList dependencies."])
     }
 
+    func testStandaloneSessionsHaveSeparateFoldersAndOnlyGlobalMemory() async throws {
+        let (paths, store, manager, adapter) = try setup()
+        let other = try await store.addProject(path: try temporaryDirectory())
+        try WorkspaceMemory.save("shared preference", to: paths.globalMemory, replacing: "")
+        try WorkspaceMemory.save("private project note", to: paths.projectMemory(other), replacing: "")
+        let draft = NewSession.defaults(for: nil, prompt: "Research photography")
+        let first = try await manager.open(draft)
+        await manager.wait(for: first.id)
+        let second = try await manager.open(draft)
+        await manager.wait(for: second.id)
+        XCTAssertNil(first.projectID)
+        XCTAssertNotEqual(first.workdir, second.workdir)
+        XCTAssertEqual(first.workdir, paths.workdir(forSession: first.id).path)
+        XCTAssertTrue(paths.isRunFolder(second.workdir))
+        var review = NewSession.defaults(for: nil, prompt: "Review")
+        review.handoffFrom = first.id
+        let linked = try await manager.open(review)
+        await manager.wait(for: linked.id)
+        XCTAssertEqual(linked.workdir, first.workdir)
+        for request in adapter.requests {
+            XCTAssertFalse(request.prompt.contains(paths.globalNotes.path))
+            XCTAssertTrue(request.instructions?.contains(paths.globalNotes.path) == true)
+            XCTAssertFalse(request.instructions?.contains(paths.projectNotes(other).path) == true)
+            XCTAssertFalse(request.prompt.contains("shared preference"))
+            XCTAssertFalse(request.prompt.contains(paths.projectNotes(other).path))
+            XCTAssertFalse(request.prompt.contains("private project note"))
+        }
+    }
+
+    func testStandaloneDoesNotGrantProjectAccessOrRunRevokedWork() async throws {
+        let (paths, store, manager, adapter) = try setup()
+        let project = try await store.addProject(path: try temporaryDirectory())
+        var bot = try await store.addBot(Bot(name: "Research"))
+        let projectTask = NewSession.defaults(for: project, prompt: "Go", startedBy: bot.id)
+        var disguised = NewSession.defaults(for: nil, prompt: "Go", startedBy: bot.id)
+        disguised.workdir = project.path
+        for task in [projectTask, disguised] {
+            do {
+                _ = try await manager.open(task, queue: true)
+                XCTFail("Unassigned project folder must be rejected")
+            } catch SessionManagerError.botAccessDenied {}
+        }
+        bot.projectIDs = [project.id]
+        try await store.updateBot(bot)
+        let queued = try await manager.open(projectTask, queue: true)
+        try await store.removeProject(project.id)
+        let started = await manager.startQueued()
+        let cancelled = try await store.session(id: queued.id)
+        XCTAssertEqual(started, 0)
+        XCTAssertEqual(cancelled?.status, .cancelled)
+        XCTAssertTrue(adapter.requests.isEmpty)
+        XCTAssertFalse(paths.isRunFolder(project.path))
+    }
+
+    func testStandaloneReportIsLinkedWithoutAWakeup() async throws {
+        let (paths, store, manager, adapter) = try setup()
+        let engine = BotEngine(store: store, manager: manager, paths: paths)
+        await engine.start()
+        let bot = try await engine.createBot(Bot(name: "General", proactivity: .report))
+        let session = try await manager.open(.defaults(for: nil, prompt: "Report", startedBy: bot.id))
+        await manager.wait(for: session.id)
+        let linked = try await eventually { try await store.conversation(botID: bot.id).first?.sessionID == session.id }
+        XCTAssertTrue(linked)
+        XCTAssertEqual(adapter.requests.count, 1)
+        await engine.stop()
+    }
+
     func testMemoryIsScopedOnFirstTurnAndResume() async throws {
         let (paths, store, manager, adapter) = try setup()
         let a = try await store.addProject(path: try temporaryDirectory(), name: "web")
@@ -53,11 +120,17 @@ final class WorkspaceTests: XCTestCase {
         try WorkspaceMemory.save("use npm", to: paths.projectMemory(a), replacing: "use pnpm")
         try await manager.send(sessionID: session.id, message: "Again")
         await manager.wait(for: session.id)
-        let prompts = adapter.requests.map(\.prompt)
-        XCTAssertTrue(prompts[0].contains("use pnpm"))
-        XCTAssertTrue(prompts[1].contains("use npm"))
+        let prompts = adapter.requests.map { $0.instructions ?? "" }
+        XCTAssertTrue(adapter.requests.allSatisfy { !$0.prompt.contains(paths.globalNotes.path) })
+        XCTAssertEqual(prompts.count, 2)
         for prompt in prompts {
-            XCTAssertTrue(prompt.contains("reply briefly"))
+            XCTAssertTrue(prompt.contains(paths.globalNotes.path))
+            XCTAssertTrue(prompt.contains(paths.projectNotes(a).path))
+            XCTAssertFalse(prompt.contains(paths.projectNotes(b).path))
+            XCTAssertFalse(prompt.contains(paths.botNotes("bot").path))
+            XCTAssertFalse(prompt.contains("use pnpm"))
+            XCTAssertFalse(prompt.contains("use npm"))
+            XCTAssertFalse(prompt.contains("reply briefly"))
             XCTAssertFalse(prompt.contains("use yarn"))
             XCTAssertFalse(prompt.contains("bot notes"))
         }

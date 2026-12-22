@@ -22,6 +22,9 @@ final class EndToEndSessionTests: XCTestCase {
             XCTAssertEqual(first.summary, "Fake \(agent.fakeName) answer to: hello there", "\(agent)")
             let externalID = try XCTUnwrap(first.externalID, "\(agent) session id")
 
+            let start = try XCTUnwrap(fake.launches().last)
+            XCTAssertNil(start.resume)
+            XCTAssertTrue(Set(start.args).isDisjoint(with: ["-p", "--print", "exec", "hello there"]))
             try await manager.send(sessionID: first.id, message: "and again")
             await manager.wait(for: first.id)
             let second = try await store.session(id: first.id)
@@ -32,6 +35,26 @@ final class EndToEndSessionTests: XCTestCase {
             XCTAssertEqual(last.kind, agent.fakeName)
             XCTAssertEqual(last.resume, externalID, "\(agent) follow-up resumes")
             XCTAssertEqual(last.env["BOID_SESSION_ID"], first.id)
+            XCTAssertEqual(start.pid, last.pid)
+            XCTAssertEqual(last.prompt, "and again")
+            await manager.disconnectIdle(sessionID: first.id)
+            try await manager.send(sessionID: first.id, message: "after disconnect")
+            await manager.wait(for: first.id)
+            let cold = try XCTUnwrap(fake.launches().last)
+            XCTAssertNotEqual(cold.pid, start.pid)
+            XCTAssertEqual(cold.resume, externalID)
+            let saved = try await store.session(id: first.id)
+            XCTAssertEqual(saved?.summary, "Fake \(agent.fakeName) answer to: after disconnect")
+            let history = try await store.events(sessionID: first.id)
+            XCTAssertFalse(history.contains { if case .text("previous turn") = $0.event { return true }; return false })
+            if agent == .claudeCode {
+                let prices = history.compactMap { row -> Double? in
+                    guard case .completed(_, _, let usage) = row.event else { return nil }
+                    return usage?.costUSD
+                }
+                XCTAssertEqual(prices.count, 3)
+                for price in prices { XCTAssertEqual(price, 0.0012, accuracy: 0.0000001) }
+            }
         }
     }
 
@@ -44,12 +67,13 @@ final class EndToEndSessionTests: XCTestCase {
             XCTAssertEqual(failed.status, .failed, "\(agent)")
             XCTAssertTrue(failed.summary.contains("Fake failure"), "\(agent): \(failed.summary)")
 
-            let account = try await store.addAccount(agent: agent, name: "a-\(agent.fakeName)", configDir: "/tmp/acc")
+            let account = try await store.addAccount(agent: agent, name: "a-\(agent.fakeName)", configDir: try temporaryDirectory())
             let limited = try await run(agent, "x [[fake:ratelimit]]", manager: manager, store: store)
             XCTAssertEqual(limited.status, .failed, "\(agent)")
             XCTAssertTrue(limited.summary.hasPrefix("Rate limited"), "\(agent): \(limited.summary)")
             let cooled = try await store.account(id: account.id)
             XCTAssertEqual(cooled?.state, .cooling, "\(agent) account cools down")
+            try await store.setAccountState(account.id, .available)
 
             let crashed = try await run(agent, "x [[fake:crash]]", manager: manager, store: store)
             XCTAssertEqual(crashed.status, .failed, "\(agent)")
@@ -68,18 +92,13 @@ final class EndToEndSessionTests: XCTestCase {
         XCTAssertNotNil(nested.externalID)
 
         let plain = try await run(.antigravity, "plain please [[fake:plaintext]]", manager: manager, store: store)
-        XCTAssertEqual(plain.status, .done)
-        let texts = try await store.events(sessionID: plain.id).compactMap { stored -> String? in
-            if case .text(let text) = stored.event { return text } else { return nil }
-        }
-        XCTAssertTrue(texts.joined().contains("Fake agy answer to: plain please"))
-
+        XCTAssertEqual(plain.status, .failed, "Text without a protocol response cannot confirm completion.")
         let empty = try await run(.antigravity, "[[fake:empty]]", manager: manager, store: store)
         XCTAssertEqual(empty.status, .failed)
-        XCTAssertTrue(empty.summary.contains("printed nothing"))
+        XCTAssertTrue(empty.summary.contains("disconnected"))
     }
 
-    func testACLIThatLingersAfterItsResultIsStopped() async throws {
+    func testWarmProcessDoesNotBlockTurnCompletion() async throws {
         let fake = try FakeCLI()
         let store = try BoidStore.inMemory()
         let manager = await fake.manager(store: store, ["FAKEAGENT_LINGER": "60"])
@@ -87,7 +106,7 @@ final class EndToEndSessionTests: XCTestCase {
         let start = Date()
         let session = try await run(.claudeCode, "hi [[fake:linger]]", manager: manager, store: store)
         XCTAssertLessThan(Date().timeIntervalSince(start), 10)
-        XCTAssertEqual(session.status, .done, "the answer counts, even though the process was stopped")
+        XCTAssertEqual(session.status, .done, "a completed turn does not require process exit")
         let running = await manager.isRunning(session.id)
         XCTAssertFalse(running)
     }
@@ -177,7 +196,8 @@ final class EndToEndBotTests: XCTestCase {
         let store = try paths.openStore()
         var env = extra
         env["BOID_HOME"] = paths.root.path
-        let manager = await fake.manager(store: store, env)
+        let manager = SessionManager(store: store, paths: paths)
+        await manager.setBaseEnvironment(fake.environment(env))
         await manager.setExitGrace(exitGrace)
         let engine = BotEngine(store: store, manager: manager, paths: paths, boidctl: FakeCLI.boidctl)
         await engine.start()
@@ -232,6 +252,26 @@ final class EndToEndBotTests: XCTestCase {
         XCTAssertFalse(busy)
     }
 
+    func testSteeringTheBotReachesItsActiveSessionBeforeTheNextDelivery() async throws {
+        let s = try await setup()
+        let bot = try await s.engine.createBot(Bot(name: "Steering", proactivity: .suggest))
+        try await s.engine.send(botID: bot.id, text: "original [[fake:steer]]")
+        try await s.engine.send(botID: bot.id, text: "next")
+        let prior = await chat(s, bot)
+        let pending = await s.engine.queuedMessageIDs(bot.id)
+        XCTAssertEqual(pending, Set(prior.filter { $0.body == "next" }.map(\.id)))
+        try await s.engine.steer(botID: bot.id, text: "changed")
+        let done = await eventually(timeout: 10) { await self.chat(s, bot).count == 5 }
+        XCTAssertTrue(done)
+        let messages = await chat(s, bot)
+        let answers = messages.filter { $0.sender == bot.address }
+        let remaining = await s.engine.queuedMessageIDs(bot.id)
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertEqual(messages.filter { $0.body == "changed" && $0.sender == Address.human }.count, 1)
+        XCTAssertTrue(answers.first?.body.hasSuffix("changed") == true)
+        XCTAssertTrue(answers.last?.body.hasSuffix("next") == true)
+    }
+
     func testMessagesSentWhileTheBotIsBusyAreAnsweredInOrder() async throws {
         let s = try await setup()
         let bot = try await s.engine.createBot(Bot(name: "Test", proactivity: .suggest))
@@ -262,6 +302,40 @@ final class EndToEndBotTests: XCTestCase {
         XCTAssertTrue(second)
         let reply = await chat(s, bot).last?.body
         XCTAssertTrue(reply?.hasSuffix("Fake claude answer to: two") ?? false, "\(String(describing: reply))")
+    }
+
+    func testBotWithoutProjectsDelegatesToClaudeAndGetsTheSessionLink() async throws {
+        let s = try await setup()
+        let bot = try await s.engine.createBot(Bot(name: "General", proactivity: .suggest))
+        let ctl = CommandSpec.quote(FakeCLI.boidctl)
+        let command = "\(ctl) session new --agent claude --effort high 'Research color science'"
+        await s.manager.setBaseEnvironment(s.fake.environment(["FAKEAGENT_RUN": command]))
+        try await s.engine.send(botID: bot.id, text: "Delegate this research [[fake:run]]")
+        let queued = try await eventually(timeout: 12) { try await s.store.queuedSessions().count == 1 }
+        XCTAssertTrue(queued)
+        let sessions = try await s.store.queuedSessions()
+        let worker = try XCTUnwrap(sessions.first)
+        XCTAssertNil(worker.projectID)
+        XCTAssertEqual(worker.agent, .claudeCode)
+        XCTAssertEqual(worker.effort, .high)
+        XCTAssertEqual(worker.botID, bot.id)
+        XCTAssertEqual(worker.workdir, s.paths.workdir(forSession: worker.id).path)
+        let brief = try String(contentsOf: s.paths.botWorkdir(bot.id).appendingPathComponent("CLAUDE.md"),
+                               encoding: .utf8)
+        XCTAssertTrue(brief.contains("session new --by \(bot.id) --agent claude"))
+        XCTAssertFalse(brief.contains("you cannot open sessions"))
+        let started = await s.manager.startQueued()
+        XCTAssertEqual(started, 1)
+        let linked = await eventually(timeout: 15) {
+            await self.chat(s, bot).contains { $0.sessionID == worker.id && $0.body.contains("[boid event]") }
+        }
+        XCTAssertTrue(linked)
+        let finished = try await s.store.session(id: worker.id)
+        XCTAssertEqual(finished?.status, .done)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worker.workdir))
+        let projects = try await s.store.projects()
+        XCTAssertTrue(projects.isEmpty)
+        await s.engine.stop()
     }
 
     /// The whole loop: the bot runs `boidctl session new`, the app starts the

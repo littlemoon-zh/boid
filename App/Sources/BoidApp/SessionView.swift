@@ -10,13 +10,6 @@ struct SessionView: View {
     @State private var focusRequest = 0
     private var draft: String { model.sessionDrafts[session.id] ?? "" }
 
-    private var visibleTranscript: [TranscriptItem] {
-        model.transcript.filter {
-            if case .event(.completed(_, false, _)) = $0.kind { return false }
-            return true
-        }
-    }
-
     private var related: [Session] {
         guard let goal = session.goalID else { return [] }
         return model.sessions.filter { $0.goalID == goal && $0.id != session.id }
@@ -26,28 +19,15 @@ struct SessionView: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(visibleTranscript) { item in
-                            TranscriptRow(item: item, session: session)
-                                .id(item.id)
-                        }
-                        if session.status == .running {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text(verbatim: session.summary).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            .padding(.leading, 34)
-                        }
-                    }
-                    .padding(26)
-                    .frame(maxWidth: 780, alignment: .leading)
-                    .frame(maxWidth: .infinity)
+            ConversationScroll(scope: "session.\(session.id)", history: .init(session: model.transcript),
+                               spacing: 18, busy: running) { item in
+                TranscriptRow(item: item, session: session)
+            } activity: {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: session.summary).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .onChange(of: model.transcript.count) {
-                    if let last = visibleTranscript.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
+                .padding(.leading, 34)
             }
             if session.status == .failed || session.status == .cancelled {
                 HStack {
@@ -71,7 +51,7 @@ struct SessionView: View {
                     }
                 }
                 .padding(.horizontal, 22).padding(.vertical, 12)
-                .frame(maxWidth: 820)
+                .frame(maxWidth: ChatLayout.width)
             }
             if session.status == .done, let last = model.transcript.last,
                case .event(.completed(_, false, let usage)) = last.kind {
@@ -79,6 +59,9 @@ struct SessionView: View {
             }
             if model.inTerminal(session) {
                 Text("Exit the Antigravity terminal to send in chat again.").font(.callout).foregroundStyle(Theme.muted)
+            }
+            if !model.queuedInputs.isEmpty {
+                queueView
             }
             composer.zIndex(1)
         }
@@ -90,7 +73,7 @@ struct SessionView: View {
             AgentBadge(agent: session.agent, size: 38)
             VStack(alignment: .leading, spacing: 5) {
                 Text(verbatim: session.title)
-                    .font(.system(size: 19, weight: .semibold)).tracking(-0.4)
+                    .font(.system(size: 17, weight: .medium)).tracking(-0.4)
                     .lineLimit(2).help(Text(verbatim: session.title))
                 HStack(spacing: 6) {
                     StatusLabel(status: session.status)
@@ -104,24 +87,19 @@ struct SessionView: View {
                         Text(verbatim: "·")
                         Text(verbatim: branch).font(.caption.monospaced())
                     }
-                    if let bot = model.bot(session.botID) {
-                        Text("Started by \(bot.name), reports back to it").foregroundStyle(Theme.accent)
-                    }
                 }
                 .font(.callout).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer(minLength: 0)
-            if session.status == .running {
+            if running {
                 Button { Task { await model.stop(session.id) } } label: {
                     Label("Stop", systemImage: "stop.fill")
                         .font(.callout.weight(.semibold)).foregroundStyle(Theme.red).padding(7)
                 }
                 .buttonStyle(QuietButton())
             }
-            if model.project(session.projectID) != nil {
-                IconButton(title: "Hand Off", icon: "arrowshape.turn.up.right") {
-                    model.startHandoff(session)
-                }
+            IconButton(title: "Hand Off", icon: "arrowshape.turn.up.right") {
+                model.startHandoff(session)
             }
             IconButton(title: "Review Changes", icon: "plus.forwardslash.minus") { reviewing = true }
             Menu {
@@ -143,24 +121,71 @@ struct SessionView: View {
         .padding(.horizontal, 22).padding(.vertical, 19)
     }
 
+    private var running: Bool {
+        session.status == .running && model.activeSessionID == session.id
+    }
+
+    private var queueView: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Label(running ? "Queued" : "Queue paused", systemImage: "text.line.first.and.arrowtriangle.forward")
+                Text(verbatim: "\(model.queuedInputs.count)").monospacedDigit()
+                Spacer()
+                if !running {
+                    Button("Resume queue") { Task { await model.resumeQueue(session) } }
+                        .disabled(model.inTerminal(session) || model.sending.contains(session.id))
+                }
+            }
+            .font(.callout.weight(.medium)).foregroundStyle(Theme.muted)
+            if model.queuedInputs.count > 3 {
+                ScrollView {
+                    LazyVStack(spacing: 0) { queueRows }
+                }.frame(height: 78)
+            } else {
+                VStack(spacing: 0) { queueRows }
+            }
+        }
+        .padding(.horizontal, 32).padding(.vertical, 8)
+        .frame(maxWidth: ChatLayout.width)
+    }
+
+    private var queueRows: some View {
+        ForEach(model.queuedInputs) { input in
+            HStack(spacing: 8) {
+                Text(verbatim: input.body).font(.callout).lineLimit(1)
+                    .help(Text(verbatim: input.body))
+                Spacer()
+                Button { Task { await model.removeQueued(input) } } label: {
+                    Image(systemName: "xmark").font(.caption).frame(width: 24, height: 24)
+                }
+                .buttonStyle(QuietButton())
+                .help("Remove from queue").accessibilityLabel("Remove from queue")
+            }
+            .frame(height: 26)
+        }
+    }
+
     private var composer: some View {
-        let busy = session.status == .running || model.sending.contains(session.id) || model.inTerminal(session)
+        let blocked = model.sending.contains(session.id) || model.inTerminal(session)
+            || (!running && (!model.queuedInputs.isEmpty || session.status == .running))
+        let busy = running || blocked
+        let steer: (() -> Void)? = running ? { sendDraft(.steer) } : nil
         return AgentComposer(agent: session.agent, model: session.model, effort: session.effort,
                              permission: session.permission, session: session,
                              text: Binding(get: { draft }, set: { model.sessionDrafts[session.id] = $0 }),
-                             canSend: !busy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                             busy: busy, focusRequest: focusRequest, review: { reviewing = true },
+                             canSend: !blocked && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                             busy: busy, steer: steer, focusRequest: focusRequest, review: { reviewing = true },
                              setMode: { mode in Task { await model.setPermission(mode, for: session) } },
                              configure: { id, effort in Task { await model.setModel(id, effort: effort, for: session) } },
-                             send: sendDraft)
+                             send: { sendDraft(running ? .queue : .send) })
             .padding(.horizontal, 20).padding(.bottom, 16)
-            .frame(maxWidth: 820)
+            .frame(maxWidth: ChatLayout.width)
     }
 
-    private func sendDraft() {
+    private func sendDraft(_ mode: AppModel.SendMode) {
         let text = draft
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, session.status != .running else { return }
-        Task { await model.send(text, to: session.id) }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task { await model.send(text, to: session.id, mode: mode) }
     }
 }
 
@@ -183,30 +208,33 @@ struct TranscriptRow: View {
             case .text(let text):
                 HStack(alignment: .top, spacing: 10) {
                     AgentBadge(agent: session.agent, size: 24)
-                    Text(verbatim: text)
-                        .font(.system(size: 14)).lineSpacing(4)
-                        .textSelection(.enabled).padding(.top, 2)
+                    ReplyMarkdown(source: text, directory: session.workdir)
+                        .equatable()
+                        .padding(.top, 2)
                         .contextMenu {
-                            Button("Save to Memory…") {
-                                let scope = model.project(session.projectID).map(MemoryEntry.Scope.project) ?? .global
-                                model.memoryEditor = MemoryEntry(scope: scope, suggestion: text)
-                            }
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(text, forType: .string)
-                            }
+                            ReplyActions(text: text, scope: model.project(session.projectID).map(MemoryEntry.Scope.project) ?? .global)
                         }
                 }
+            case .image(let url):
+                ReplyImage(url: url, label: "").padding(.leading, 34)
             case .toolUse(let name, let detail):
-                HStack(spacing: 7) {
-                    Image(systemName: "terminal")
-                    Text(verbatim: name).fontWeight(.medium)
-                    Text(verbatim: detail).foregroundStyle(Theme.muted).lineLimit(2)
+                if name == "cua_repl.js", let data = detail.data(using: .utf8),
+                   let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let title = args["title"] as? String, !title.isEmpty {
+                    Label { Text(verbatim: title) } icon: { Image(systemName: "display") }
+                        .font(.callout).foregroundStyle(Theme.muted)
+                        .help(detail).padding(.leading, 34)
+                } else {
+                    HStack(spacing: 7) {
+                        Image(systemName: "terminal")
+                        Text(verbatim: name).fontWeight(.medium)
+                        Text(verbatim: detail).foregroundStyle(Theme.muted).lineLimit(2)
+                    }
+                    .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    .padding(9)
+                    .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.leading, 34)
                 }
-                .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                .padding(9)
-                .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.leading, 34)
             case .completed(let result, let isError, _):
                 if isError {
                     Text(verbatim: result).foregroundStyle(Theme.red).textSelection(.enabled)
@@ -263,7 +291,7 @@ private struct TurnSummary: View {
         .font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.muted)
         .lineLimit(1).minimumScaleFactor(0.85)
         .padding(.horizontal, 26).padding(.bottom, 9)
-        .frame(maxWidth: 820)
+        .frame(maxWidth: ChatLayout.width)
         .task { report = await model.usageReport(for: session) }
     }
 }

@@ -4,6 +4,8 @@ public struct TokenUsage: Codable, Sendable, Equatable {
     public var inputTokens: Int?
     public var outputTokens: Int?
     public var costUSD: Double?
+    /// Claude restores this counter on resume. Keep it separate from the per-turn price.
+    var cumulativeCostUSD: Double?
     // Input includes reads and writes. Reasoning is already part of output.
     // Optional fields keep pre-metering events decodable without inventing a cache miss.
     public var cachedInputTokens: Int?
@@ -61,6 +63,8 @@ public enum AgentEvent: Codable, Sendable, Equatable {
     case text(String)
     /// The agent called a tool (shell command, file edit, MCP tool, web search...).
     case toolUse(name: String, detail: String)
+    /// An image returned by a tool, saved in the local media directory.
+    case image(URL)
     /// A non-fatal warning or error line from the CLI.
     case notice(String)
     /// The run hit a rate limit or quota. `resetsAt` is parsed when the CLI says it.
@@ -77,6 +81,7 @@ public enum AgentEvent: Codable, Sendable, Equatable {
         case .sessionIdentified: return "session_identified"
         case .text: return "text"
         case .toolUse: return "tool_use"
+        case .image: return "image"
         case .notice: return "notice"
         case .rateLimited: return "rate_limited"
         case .completed: return "completed"
@@ -180,6 +185,7 @@ public extension AgentEvent {
             return "💬 \(text)"
         case .toolUse(let name, let detail):
             return detail.isEmpty ? "🔧 \(name)" : "🔧 \(name) \(detail)"
+        case .image(let url): return "Image " + url.path
         case .notice(let message):
             return "⚠︎ \(message)"
         case .rateLimited(let message, let resetsAt):
@@ -208,5 +214,21 @@ public extension AgentKind {
         case .codex: return "codex resume \(CommandSpec.quote(externalID))"
         case .antigravity: return "agy --conversation \(CommandSpec.quote(externalID))"
         }
+    }
+}
+
+extension TokenUsage {
+    /// Merge metering for separate provider results within one Boid turn.
+    func adding(_ next: Self?) -> Self {
+        guard let next else { return self }
+        var total = next
+        for key in [\Self.inputTokens, \.outputTokens, \.cachedInputTokens, \.cacheWriteInputTokens,
+                    \.longCacheWriteTokens, \.reasoningOutputTokens] {
+            if let count = self[keyPath: key] {
+                total[keyPath: key] = (next[keyPath: key] ?? 0) + count
+            }
+        }
+        if let costUSD { total.costUSD = (next.costUSD ?? 0) + costUSD }
+        return total
     }
 }

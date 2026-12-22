@@ -14,6 +14,7 @@ struct AgentComposer: View {
     @Binding var text: String
     let canSend: Bool
     var busy = false
+    var steer: (() -> Void)?
     var focusRequest = 0
     var review: () -> Void = {}
     let setMode: (PermissionLevel) -> Void
@@ -27,129 +28,65 @@ struct AgentComposer: View {
     @State private var confirmFull = false
     @State private var showCost = false
     @State private var costs: SessionUsage?
-    @State private var browsing = false
-    @State private var dismissed = false
-    @State private var index = 0
-
     private var catalog: ModelCatalog {
-        let dir = app.accounts.first { $0.id == session?.accountID && $0.agent == agent }?.configDir
-        return app.models.catalog(.init(agent: agent, configDir: dir))
+        app.models.catalog(app.modelSource(for: agent, session: session))
     }
-    private var command: ComposerCommand? { ComposerCommand(text) }
-    private var active: Bool { !busy && !dismissed && (browsing || (focused && command?.editingName == true)) }
     private var levels: [Effort] { catalog.efforts(for: model) }
     private var plan: Bool { permission == .readOnly && agent != .codex }
 
-    private struct Item: Identifiable {
-        let id: String
-        let title: String
-        let icon: String
-        var native = false
-    }
-
-    private var items: [Item] {
-        var result: [Item] = []
+    private var localCommands: [SlashAction] {
+        // Model and permission changes take effect before a turn starts.
+        // Never clear a running draft for an action the store would ignore.
+        if steer != nil {
+            return [
+                SlashAction(id: "cost", title: String(localized: "API cost breakdown"), icon: "dollarsign.circle"),
+                SlashAction(id: "diff", title: String(localized: "Review Changes"), icon: "plus.forwardslash.minus"),
+                SlashAction(id: "memory", title: String(localized: "Memory"), icon: "book.closed")
+            ]
+        }
+        var result: [SlashAction] = []
         if agent != .codex {
-            result.append(Item(id: "plan", title: plan && agent == .claudeCode
+            result.append(SlashAction(id: "plan", title: plan && agent == .claudeCode
                                ? String(localized: "Exit Plan Mode") : String(localized: "Plan Mode"), icon: "list.clipboard"))
         } else {
-            result.append(Item(id: "readonly", title: String(localized: "Read Only"), icon: "lock"))
+            result.append(SlashAction(id: "readonly", title: String(localized: "Read Only"), icon: "lock"))
         }
         if agent == .claudeCode {
-            result.append(Item(id: "manual", title: String(localized: "Manual permissions"), icon: "hand.raised"))
+            result.append(SlashAction(id: "manual", title: String(localized: "Manual permissions"), icon: "hand.raised"))
         }
-        result.append(Item(id: "edit", title: String(localized: "Allow edits"), icon: "pencil"))
-        result.append(Item(id: "permissions", title: String(localized: "Change mode"), icon: "slider.horizontal.3"))
-        result.append(Item(id: "model", title: String(localized: "Select model"), icon: "cpu"))
+        result.append(SlashAction(id: "edit", title: String(localized: "Allow edits"), icon: "pencil"))
+        result.append(SlashAction(id: "permissions", title: String(localized: "Change mode"), icon: "slider.horizontal.3"))
+        result.append(SlashAction(id: "model", title: String(localized: "Select model"), icon: "cpu"))
         if !levels.isEmpty {
-            result.append(Item(id: "effort", title: String(localized: "Thinking Effort"), icon: "chart.bar.fill"))
+            result.append(SlashAction(id: "effort", title: String(localized: "Thinking Effort"), icon: "chart.bar.fill"))
         }
         if app.canOpenTerminal {
-            result.append(Item(id: "terminal", title: String(localized: "Open native CLI"), icon: "terminal"))
+            result.append(SlashAction(id: "terminal", title: String(localized: "Open native CLI"), icon: "terminal"))
         }
-        if let session {
-            result.append(Item(id: "cost", title: String(localized: "API cost breakdown"), icon: "dollarsign.circle"))
-            result.append(Item(id: "diff", title: String(localized: "Review Changes"), icon: "plus.forwardslash.minus"))
-            result.append(Item(id: "rename", title: String(localized: "Rename Session"), icon: "pencil.line"))
-            if session.projectID != nil {
-                result.append(Item(id: "handoff", title: String(localized: "Hand Off"), icon: "arrowshape.turn.up.right"))
-                result.append(Item(id: "new", title: String(localized: "New Session"), icon: "square.and.pencil"))
-            }
+        if session != nil {
+            result.append(SlashAction(id: "cost", title: String(localized: "API cost breakdown"), icon: "dollarsign.circle"))
+            result.append(SlashAction(id: "diff", title: String(localized: "Review Changes"), icon: "plus.forwardslash.minus"))
+            result.append(SlashAction(id: "rename", title: String(localized: "Rename Session"), icon: "pencil.line"))
+            result.append(SlashAction(id: "handoff", title: String(localized: "Hand Off"), icon: "arrowshape.turn.up.right"))
+            result.append(SlashAction(id: "new", title: String(localized: "New Session"), icon: "square.and.pencil"))
         }
-        result.append(Item(id: "memory", title: String(localized: "Memory"), icon: "book.closed"))
-        let local = Set(result.map(\.id))
-        for item in catalog.commands where !local.contains(item.id) {
-            result.append(Item(id: item.id, title: item.description, icon: "terminal", native: true))
-        }
+        result.append(SlashAction(id: "memory", title: String(localized: "Memory"), icon: "book.closed"))
         return result
     }
 
-    private var results: [Item] {
-        let term = command?.name ?? ""
-        guard !term.isEmpty else { return items }
-        let all = items
-        return all.filter { $0.id.hasPrefix(term) } + all.filter { !$0.id.hasPrefix(term) && $0.id.contains(term) }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            TextField("Message \(agent.displayName)…", text: $text, axis: .vertical)
-                .focused($focused)
-                .textFieldStyle(.plain)
-                .font(.system(size: session == nil ? 15 : 14))
-                .lineLimit((session == nil ? 3 : 1)...8)
-                .onSubmit(submit)
-                .padding(.horizontal, 3)
-            HStack(spacing: 8) {
-                Button {
-                    if active { dismissList() }
-                    else { focused = true; browsing = true; dismissed = false; index = 0 }
-                } label: {
-                    Text(verbatim: "/").font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .frame(width: 19, height: 19)
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.muted.opacity(0.42)))
-                        .frame(width: 26, height: 28)
-                }
-                .accessibilityLabel("Slash commands").help("Slash commands")
-                .buttonStyle(QuietButton(selected: active))
-                .disabled(busy)
-                .keyboardShortcut("/", modifiers: .command)
-                ModelControls(agent: agent, model: model, effort: effort, session: session, showModels: openModels,
-                              willChoose: { focused = false }, didChoose: { focused = true }, update: configure)
-                    .popover(isPresented: $showEffort) { effortPicker }
-                modeButton
-                Spacer(minLength: 0)
-                SendButton(enabled: canSend || (active && !results.isEmpty), action: submit)
-                    .keyboardShortcut(.return, modifiers: .command)
-            }
-            .lineLimit(1)
-        }
-        .messageBox()
-        .overlay(alignment: .topLeading) {
-            if active {
-                commandList
-            }
-        }
-        .background {
-            if active {
-                CommandKeys { key in
-                    guard active else { return false }
-                    switch key {
-                    case 53: dismissList()
-                    case 125: index = (index + 1) % max(1, results.count)
-                    case 126: index = (index + max(1, results.count) - 1) % max(1, results.count)
-                    case 48, 36, 76: submit()
-                    default: return false
-                    }
-                    return true
-                }
-            }
+        SlashComposer(agent: agent, session: session, text: $text, focused: $focused,
+                      placeholder: "Message \(agent.displayName)…", lines: session == nil ? 3 : 1,
+                      canSend: canSend, blocked: busy && steer == nil, steer: steer, send: send,
+                      local: localCommands, perform: perform) {
+            ModelControls(agent: agent, model: model, effort: effort, session: session, showModels: openModels,
+                          willChoose: { focused = false }, didChoose: { focused = true }, update: configure)
+                .popover(isPresented: $showEffort) { effortPicker }
+            modeButton
         }
         .onAppear { focused = true }
         .onChange(of: focusRequest) { focused = true }
-        .onChange(of: agent) { dismissed = false; browsing = false; focused = true }
-        .onChange(of: text) { index = 0; dismissed = false; browsing = false }
-        .onChange(of: focused) { if !focused { browsing = false } }
+        .onChange(of: agent) { focused = true }
         .onChange(of: showModes) { if !showModes { focused = true } }
         .onChange(of: showEffort) { if !showEffort { focused = true } }
         .confirmationDialog("Allow full access?", isPresented: $confirmFull) {
@@ -164,7 +101,7 @@ struct AgentComposer: View {
 
     private var modeButton: some View {
         Button {
-            dismissList()
+            focused = false
             showModes = true
         } label: {
             HStack(spacing: 4) {
@@ -172,7 +109,7 @@ struct AgentComposer: View {
                 Text(permission.title(for: agent)).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
             }
-            .font(.callout.weight(.medium))
+            .font(.callout)
             .foregroundStyle(plan ? Theme.accent : permission == .full ? Theme.red : Theme.muted)
             .padding(.horizontal, 6).frame(height: 25)
             .background(plan ? Theme.orange.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
@@ -231,84 +168,7 @@ struct AgentComposer: View {
         showEffort = false
     }
 
-    private var commandList: some View {
-        let matches = results
-        let height = CGFloat(min(session == nil ? 4 : 6, max(matches.count, 1))) * 32
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if matches.isEmpty {
-                        if app.canOpenTerminal {
-                            Button { dismissList(); app.openTerminal() } label: {
-                                Label("Try this command in Terminal", systemImage: "terminal")
-                                    .padding(.horizontal, 9).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                            }
-                            .buttonStyle(QuietButton())
-                        } else {
-                            Text("No matching commands").foregroundStyle(Theme.muted).frame(height: 32)
-                        }
-                    }
-                    ForEach(Array(matches.enumerated()), id: \.element.id) { offset, item in
-                        Button { choose(item) } label: {
-                            HStack(spacing: 9) {
-                                Image(systemName: item.icon).frame(width: 17).foregroundStyle(Theme.muted)
-                                Text(verbatim: "/" + item.id).fontWeight(.medium)
-                                Text(verbatim: item.title).foregroundStyle(Theme.muted)
-                                Spacer(minLength: 0)
-                                if item.native { Text(verbatim: agent.displayName).font(.caption).foregroundStyle(Theme.muted) }
-                                if offset == index { Image(systemName: "return").font(.caption) }
-                            }
-                            .lineLimit(1).padding(.horizontal, 9).frame(height: 32).contentShape(Rectangle())
-                        }
-                        .buttonStyle(QuietButton(selected: offset == index))
-                        .id(offset)
-                    }
-                }
-            }
-            .frame(height: height)
-            .onChange(of: index) { proxy.scrollTo(index) }
-        }
-        .padding(5)
-        .frame(maxWidth: 455)
-        .background(Theme.paper, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
-        .shadow(color: .black.opacity(0.11), radius: 12, y: 4)
-        .offset(y: -height - 17)
-    }
-
-    private func dismissList() {
-        browsing = false
-        dismissed = true
-    }
-
-    private func submit() {
-        guard !busy else { return }
-        if active, results.indices.contains(index) { choose(results[index]); return }
-        if let command, let item = items.first(where: { $0.id == command.name && !$0.native }) {
-            choose(item)
-            return
-        }
-        guard !browsing, text != "/", canSend else { return }
-        // exec treats TUI commands as prompts. Do not spend tokens on /compact,
-        // /plan, etc. Offer the real CLI and keep the user's draft instead.
-        if agent == .codex, let command, !command.name.isEmpty {
-            app.errorMessage = String(localized: "Use Terminal for this Codex command. Your draft is still here.")
-            return
-        }
-        send()
-    }
-
-    private func choose(_ item: Item) {
-        let typed = command
-        if item.native {
-            text = "/" + item.id + " " + (typed?.arguments ?? text)
-            dismissList()
-            focused = true
-            return
-        }
-        dismissList()
-        if typed != nil { text = typed?.arguments ?? "" }
-        focused = true
+    private func perform(_ item: SlashAction, typed: ComposerCommand?) {
         if let mode = ComposerCommand("/" + item.id)?.permission(for: agent, current: permission) {
             setMode(mode)
             return
@@ -363,27 +223,4 @@ private extension PermissionLevel {
     }
 }
 
-/// SwiftUI's multiline AppKit field consumes Tab and arrow keys before onKeyPress.
-/// Intercept only while the command list is active in this window, outside IME composition.
-private struct CommandKeys: NSViewRepresentable {
-    let handler: (UInt16) -> Bool
-    final class Monitor: NSView {
-        var handler: ((UInt16) -> Bool)?
-        var token: Any?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, event.window === window, event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
-                      (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return event }
-                return handler?(event.keyCode) == true ? nil : event
-            }
-        }
-        func stop() { if let token { NSEvent.removeMonitor(token); self.token = nil } }
-    }
-    func makeNSView(context: Context) -> Monitor { Monitor() }
-    func updateNSView(_ view: Monitor, context: Context) { view.handler = handler }
-    static func dismantleNSView(_ view: Monitor, coordinator: ()) { view.stop() }
-}
 #endif

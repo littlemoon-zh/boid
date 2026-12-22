@@ -3,13 +3,18 @@ import Foundation
 /// What boid wants a CLI to do in one run.
 public struct LaunchRequest: Sendable, Equatable {
     public var prompt: String
+    /// Additional scoped folders made available to the native CLI in edit mode.
+    public var additionalDirectories: [String] = []
+    /// Scope guidance belongs to the provider's instruction channel, never user history.
+    public var instructions: String?
+    var directoryArguments: [String] { additionalDirectories.flatMap { ["--add-dir", $0] } }
     public var workdir: String
     public var model: String?
     /// The CLI's own session id to resume, if this run continues an earlier one.
     public var resumeID: String?
     /// The account to run under. Its config dir is injected through the environment.
     public var account: Account?
-    /// Thinking effort. Each adapter maps it to its CLI's flag.
+    /// Thinking effort. Each adapter maps it to the provider's native option.
     public var effort: Effort?
     /// When set, overrides the adapter's own default permission setting.
     public var permission: PermissionLevel?
@@ -45,6 +50,9 @@ public struct CommandSpec: Sendable, Equatable {
         self.workdir = workdir
     }
 
+    // Nil for terminals, fixture replay and custom line-oriented adapters.
+    var transport: NativeTransport?
+
     /// A shell-pasteable rendering, for logs and "open in terminal".
     public var shellLine: String {
         ([executable] + arguments).map(Self.quote).joined(separator: " ")
@@ -74,6 +82,11 @@ public protocol AgentAdapter: Sendable {
     var kind: AgentKind { get }
     func command(for request: LaunchRequest) -> CommandSpec
     func makeParser() -> any AgentEventParser
+    func makeParser(savingImagesTo directory: URL) -> any AgentEventParser
+}
+
+public extension AgentAdapter {
+    func makeParser(savingImagesTo directory: URL) -> any AgentEventParser { makeParser() }
 }
 
 /// Launches CLIs by name through `/usr/bin/env`, so whatever is on PATH is used.

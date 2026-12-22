@@ -8,14 +8,55 @@
 
 ## 使用方式
 
-- 按 ⌘O 添加项目，按 ⌘N 直接进入新会话。输入框旁可以切换 Agent、模型、推理强度和权限。未发送的文字在退出前保留在侧栏。首次发送才启动 CLI，并按需创建独立工作树。
-- 输入 / 或按 ⌘/ 打开命令列表，↑ ↓ 选择，回车确认，Esc 收起。**/permissions**、**/model**、**/effort** 和 **/cost** 在本地执行，不发送消息。选中 Claude Code 提供的命令后，可以补充参数再发送。发送原生命令时会跳过记忆前缀，确保命令以 / 开头。
-- 在 Claude Code 会话中点「计划模式 → 手动授权」或输入 **/manual** 可退出规划，保留手动授权。**/plan** 切换计划模式，**/edit** 允许自动编辑文件。更改从当前会话的下一条消息生效。聊天中可能跳过需要交互确认的操作。
+- 按 ⌘N 直接进入新会话。从“全部会话”开始时默认不关联项目。首次发送前可以在输入框下方选择项目，也可以按 ⌘O 添加项目。输入框旁可以切换 Agent、模型、推理强度和权限。未发送的文字在退出前保留在侧栏。首次发送才启动 CLI，并按需创建独立工作树。
+- 在 Session 或 Bot 里输入 **/** 或按 **⌘/** 打开命令列表。用 ↑ ↓ 选择，点击或按 Tab 补全命令后可加参数。完整命令按回车执行，部分匹配按回车补全，Esc 关闭。运行中按回车可将命令排队，Steer 用于普通消息。
+- Claude Code 和 Antigravity 提供各自的命令列表。Codex 会读取当前目录和账号已启用的 Skill，另支持 **/compact**、**/review**（审查未提交的改动或按指定要求审查）和 **/plan 任务**（仅本轮规划）。与内置命令重名的 Codex Skill 可用 **/skill:review** 等名称调用。安装新 Skill 后可以点刷新。聊天不支持的命令会保留在草稿里，部分交互命令需要使用终端。
+- 在 Session 输入 **/boid:** 筛选本地操作，例如 **/boid:model**、**/boid:effort**、**/boid:permissions**、**/boid:cost**。没有原生同名命令时，也可以用简写。在 Claude Code 中，**/boid:manual** 退出规划并保留手动授权，**/boid:plan** 切换规划模式，**/boid:edit** 允许自动编辑文件。从下一条消息起生效。
 - 需要原生命令菜单或交互授权时，点「终端」（⇧⌘T）。从当前文件夹的新会话进入终端时，草稿会留在聊天里。已有的 Claude Code 和 Codex 会话在同一目录打开对话副本，终端消息留在副本中，文件改动共享。Antigravity 继续原会话，退出终端后可在聊天里继续发送。
-- 默认会话独立运行。可以指定向哪个 Bot 汇报，或直接请 Bot 分派任务。Bot 会在自己的目录里使用 CLI 的完全权限，项目分配只限制它通过 boidctl 分派任务的范围。请只使用可信项目和指令。
+- 点侧栏里的 Bot 继续主对话。点右上角的**任务线程**（⌥⌘B）可查看它分派的工作，也可以直接点回复里的任务卡。点顶部的 Bot 名称或按 ⌘[ 返回主对话。“全部会话”和项目列表里仍可找到这些任务。
+- 回复支持 Markdown 排版。点击本地 Markdown 报告链接可直接预览，其他本地文件会在访达中显示。右键点回复可复制 Markdown 原文。
+- 研究、写作等任务可以直接交给 Bot。无需绑定项目，每个独立会话都有单独的工作目录，并使用全局记忆。需要使用项目文件时，再授权对应项目。Bot 会在自己的目录里使用 CLI 的完全权限，项目分配只限制它通过 boidctl 分派任务的范围。请只使用可信项目和指令。
 - 点击“交接”可把原始请求和最近的回复摘要带到同目录的新会话，默认只读，发送前可编辑。点击“+/−”查看当前目录的未提交改动。
-- 按 ⇧⌘M 管理全局、项目和 Bot 的记忆。右键点击回复可以保存到记忆。记忆保存在本地，调用时会作为上下文发送给选定的服务，请勿保存密钥。
-- 输入框上方显示会话累计 token 数和 API 等价费用。点击金额可切换到上一轮，查看普通输入、缓存读写和输出明细。优先使用 CLI 返回的费用，其余按内置单价估算。Codex 会读取对应会话的本地用量记录，逐次计算。≈ 表示明细不全，— 表示无法计算完整价格。订阅扣费以服务商账单为准。底栏显示各 CLI 当前登录账号的剩余额度，点击可看重置时间和模型组明细。演示版使用示例数据。
+- 按 ⇧⌘M 打开**全局记忆**。左侧可切换项目和 Bot，右键点击项目也可直接打开**项目记忆**。点击底部的路径可复制它或在访达中打开。
+
+- 输入框上方显示会话累计 token 数和 API 等价费用。点击金额可切换到上一轮，查看普通输入、缓存读写和输出明细。优先使用 CLI 返回的费用，其余按内置单价估算。Codex 会读取对应会话的本地用量记录，逐次计算。≈ 表示明细不全，— 表示无法计算完整价格。订阅扣费以服务商账单为准。底栏显示当前会话或下一次新会话所用账号的剩余额度，点击可看重置时间和模型组明细。演示版使用示例数据。
+
+### 后台运行、账号与交接
+
+- 打开 Boid 时，系统按需启动当前用户的后台服务 `boidd`。退出或更新 App 后，聊天会话、队列和 Bot 继续工作。重新打开会接回原来的进程和对话。任务结束后再切换新版服务。没有客户端和任务时，服务约两分钟后退出。用 `boidctl runtime status` 查看状态，用 `boidctl queue <id> "消息"`、`steer <id> "消息"`、`stop <id>` 或 `resume-queue <id>` 控制会话。
+- 想停止任务请先点停止。交互终端仍跟随窗口。注销 macOS、重启或后台服务崩溃可能中断任务。此时请检查文件和暂停的会话队列，再决定是否继续。Bot 在内存中等待投递的消息可能丢失。
+- 在设置中添加已登录的 Claude Code 或 Codex 配置目录。新会话优先使用空闲的可用账号，已有会话保留原账号。自动接力默认关闭，启用后只有首次请求因额度被拒、且尚未执行工作时才会尝试另一个账号一次。仅在账号间允许共享任务内容时开启。Antigravity 使用当前 CLI 登录。
+- 交接时可以选择复核或继续，选择接手的 Agent，编辑或移除摘录后发送。新会话共用原目录，默认只读。请自行检查隐私信息，避免多个 Agent 同时修改相同的文件。
+
+每个数据目录的 `daemon-host.noindex` 存放配套的后台服务和命令行工具。临时系统任务只在当前登录期间有效。打包时可通过 `BOID_SIGN_IDENTITY` 指定 Developer ID。临时签名版升级后可能需要重新授权 macOS 权限。Sparkle 单独验证更新包的签名。
+
+### 项目默认设置
+
+在项目会话中，你可以让 Agent 查看设置、按要求修改，再读回确认。例如，让今后的新会话使用 Claude Code、Opus 和高思考强度，Agent 可以运行以下命令。
+
+```sh
+"$BOIDCTL" project config
+"$BOIDCTL" project set --agent claude --model opus --effort high
+"$BOIDCTL" project config
+```
+
+Bot 需要用 `--project <名称、ID 或路径>` 指定已分配的项目。普通会话只能操作自己的项目。只读会话无法使用 `project set`。这些限制适用于命令，文件访问权限由 CLI 和操作系统控制。
+
+项目设置界面和命令共用 `~/.boid/projects/<项目 ID>/defaults.json`，Boid Local 使用 `~/.boid/local/projects/`。也可以直接编辑文件，例如 `{"agent":"claude","model":"opus","effort":"high"}`。只有 `agent` 必填。文件不能修改权限或 Bot 的项目授权。没有此文件或格式无效时，Boid 读取项目最初的默认值。
+
+界面会在几秒内刷新。改动对新建会话生效，已有草稿和正在运行的会话保留原选择。用 `--model default --effort default` 取消指定。没有指定模型时，输入框会优先沿用上次使用该 Agent 时的模型和思考强度。
+
+### 共享记忆
+
+Boid 告诉 Agent 哪些目录可用、谁会读到。Agent 用各自的文件工具决定何时读取、保留或整理哪些内容。Boid 不预先注入记忆正文，也不要求统一的文件名、索引或格式。设计参考了 [Anthropic 关于记忆文件夹的案例](https://claude.com/resources/articles/harnessing-claudes-intelligence)。
+
+正式版使用 `~/.boid/memory/`，Boid Local 使用 `~/.boid/local/memory/`。
+
+- `global/` 供所有会话和 Bot 共享。
+- `projects/<项目 ID>/` 供项目及其工作树中的会话共享。
+- `bots/<Bot ID>/` 留给 Bot 自己。它分派的会话只获得普通会话对应的目录。
+
+编辑模式会把适用的记忆目录加入 CLI 工作范围。只读模式不会为记忆增加可写目录。具体的文件访问、规则加载和授权仍由 CLI 控制。Boid 不改动各 CLI 的私有记忆。Agent 读到的信息可能会发送给模型服务商，请勿保存密钥。
 
 ## 结构
 
@@ -54,23 +95,31 @@ swift run boidctl board         # 命令行看看板
 swift run boidctl parse codex recorded.jsonl   # 用录下来的事件流检查解析器
 ```
 
-数据放在 `~/Library/Application Support/boid/`（可用 `BOID_HOME` 改）：`boid.sqlite` 是运行时状态，`runs/<会话id>/` 是没指定目录时会话的工作目录。
+首次启动时，Boid 会复制旧目录里的记忆，保留原件和新目录里的同名文件。演示版及自定义 `BOID_HOME` 的环境仍使用各自独立的 `memory/` 子目录。
+
+运行数据放在 `~/Library/Application Support/boid/`（可用 `BOID_HOME` 改）。`boid.sqlite` 是运行时状态，`runs/<会话id>/` 是没指定目录时会话的工作目录。
 
 ## 三家 CLI 的调用方式
 
 | Agent | 命令 | 续接 | 账号隔离 |
 | --- | --- | --- | --- |
-| Claude Code | `claude -p <任务> --output-format stream-json --verbose` | `--resume <session_id>` | `CLAUDE_CONFIG_DIR` |
-| Codex | `codex exec --json --skip-git-repo-check --sandbox workspace-write <任务>` | `codex exec --json … resume <thread_id> <任务>` | `CODEX_HOME` |
-| Antigravity | `agy --output-format stream-json -p <任务>` | `--conversation <id>` | 待实测（可选：按账号换 HOME） |
+| Claude Code | `claude --input-format stream-json --output-format stream-json --verbose --replay-user-messages` | `--resume <session_id>` | `CLAUDE_CONFIG_DIR` |
+| Codex | `codex app-server --listen stdio://` | `thread/resume` → `turn/start` | `CODEX_HOME` |
+| Antigravity | `agy acp` | `session/resume` or `session/load` → `session/prompt` | CLI 当前登录账号 |
 
-所有 CLI 的 stdin 都接 `/dev/null`（`agy -p` 在非终端下不关 stdin 可能卡住）。插话 = 用同一个 session id 续接一次新的运行。
+对话通过各 CLI 的标准输入和输出双向通信。用户消息通过 JSON 发送，记忆目录说明单独传递。收到一轮结束事件后，Boid 最多保留 6 个空闲连接，每个保留 2 分钟。断开或更改配置后，用原会话 ID 恢复。发送途中断线会标记出错，不自动重发。
+
+会话和 Bot 工作时，按 Return 排队发送，按 ⌘Return 补充当前任务的指令。当前工具可能先执行完。停止或出错后，会话里尚未发送的消息会暂停，可以继续或移除。交互审批和完整 CLI 菜单可在终端使用。
+
+`BOID_LIVE_DAEMON_TESTS=1 swift test --filter RuntimeServiceTests` 使用本机账号，验证重连、运行中补充指令、消息排队和 Claude 向 Codex 的交接，会消耗额度。
+
+`BOID_LIVE_TESTS=1 swift test --filter NativeLiveTests` 会使用本机三个 CLI 的账号，各发三轮消息并测试重连，会消耗额度。常规测试使用模拟 Agent。
 
 ## CI 和发布
 
 - `ci.yml`：每次推送在 Linux（BoidCore、boidctl）和 macOS（核心 + 打包 App）上编译和测试，编译错误以 annotation 形式挂在 check 上。
 - `release.yml`：每次合并到 main，打包并发布 `v0.1.<序号>` 到 GitHub Releases，附 `.dmg`、`.zip` 和 `appcast.xml`。
-- 自动更新签名：更新包用 EdDSA 私钥签名，私钥放在仓库 Actions secret `SPARKLE_ED_PRIVATE_KEY`，公钥写在 `App/Info.plist`。没有这个 secret 时仍会发布 dmg，只是不生成 appcast。
+- 自动更新签名：更新包用 EdDSA 私钥签名，私钥放在仓库 Actions secret `SPARKLE_ED_PRIVATE_KEY`，公钥写在 `App/Info.plist`。没有这个 secret 时，发布会停止。
 - App 只做了 ad-hoc 签名，没有 Apple 公证。
 
 ## 界面语言

@@ -105,6 +105,27 @@ public enum Schema {
         """,
         // v3: a bot can choose reasoning effort independently from its workers.
         "ALTER TABLE bots ADD COLUMN effort TEXT;",
+        // v4: pending follow-ups are not part of the conversation until dispatched.
+        """
+        CREATE TABLE queued_inputs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            body TEXT NOT NULL
+        );
+        CREATE INDEX queued_inputs_by_session ON queued_inputs(session_id, id);
+        """,
+        // v5: retain profile identity for existing sessions even after removal.
+        """
+        ALTER TABLE accounts ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE account_failover (agent TEXT PRIMARY KEY);
+        """,
+        // v6: restart recovery applies only to work owned by a previous host.
+        """
+        CREATE TABLE IF NOT EXISTS runtime_owners (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            runtime_id TEXT NOT NULL
+        );
+        """,
     ]
 
     public static var currentVersion: Int { migrations.count }
@@ -114,6 +135,8 @@ public enum Schema {
         guard version < migrations.count else { return }
         for index in version..<migrations.count {
             try db.transaction {
+                // The app and its host can open the same database concurrently.
+                guard db.userVersion == index else { return }
                 try db.execute(migrations[index])
                 try db.setUserVersion(index + 1)
             }

@@ -10,6 +10,7 @@ let package = Package(
     products: [
         .library(name: "BoidCore", targets: ["BoidCore"]),
         .executable(name: "boidctl", targets: ["boidctl"]),
+        .executable(name: "boidd", targets: ["boidd"]),
         .executable(name: "fakeagent", targets: ["fakeagent"]),
     ],
     targets: [
@@ -27,11 +28,12 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "boidctl", dependencies: ["BoidCore"]),
+        .executableTarget(name: "boidd", dependencies: ["BoidCore"]),
         // Stands in for claude / codex / agy in tests and demo mode.
         .executableTarget(name: "fakeagent"),
         .testTarget(
             name: "BoidCoreTests",
-            dependencies: ["BoidCore", "fakeagent", "boidctl"],
+            dependencies: ["BoidCore", "fakeagent", "boidctl", "boidd"],
             exclude: ["Fixtures"]
         ),
     ]

@@ -103,29 +103,29 @@ final class AdapterCommandTests: XCTestCase {
         let spec = ClaudeCodeAdapter().command(for: LaunchRequest(
             prompt: "fix the bug", workdir: "/w", model: "opus", resumeID: "s-1", account: account))
         XCTAssertEqual(spec.executable, "/usr/bin/env")
-        XCTAssertEqual(spec.arguments, ["claude", "-p", "fix the bug", "--output-format", "stream-json", "--verbose",
+        XCTAssertEqual(spec.arguments, ["claude", "--input-format", "stream-json", "--output-format", "stream-json",
+                                        "--verbose", "--replay-user-messages",
                                         "--model", "opus", "--resume", "s-1"])
         XCTAssertEqual(spec.environment, ["CLAUDE_CONFIG_DIR": "/accounts/work"])
         XCTAssertEqual(spec.workdir, "/w")
     }
 
-    func testCodexCommandPutsOptionsBeforeResume() {
+    func testCodexStartsServerWithoutPromptOrThreadOnCommandLine() {
         let fresh = CodexAdapter(binary: "/opt/codex").command(for: LaunchRequest(prompt: "hi", workdir: "/w"))
         XCTAssertEqual(fresh.executable, "/opt/codex")
-        XCTAssertEqual(fresh.arguments, ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "hi"])
-
+        XCTAssertEqual(fresh.arguments, ["app-server", "--listen", "stdio://"])
+        XCTAssertEqual(fresh.transport, .codex(sandbox: "workspace-write"))
         let resumed = CodexAdapter().command(for: LaunchRequest(
             prompt: "more", workdir: "/w", model: "gpt-5", resumeID: "t-9", account: account))
-        XCTAssertEqual(resumed.arguments, ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox",
-                                           "workspace-write", "--model", "gpt-5", "resume", "t-9", "more"])
+        XCTAssertEqual(resumed.arguments, ["codex", "app-server", "--listen", "stdio://"])
         XCTAssertEqual(resumed.environment, ["CODEX_HOME": "/accounts/work"])
     }
 
-    func testAntigravityCommandPutsPromptLast() {
+    func testAntigravityUsesACP() {
         let spec = AntigravityAdapter().command(for: LaunchRequest(
             prompt: "go", workdir: "/w", model: "gemini-3-pro", resumeID: "conv-1", account: account))
-        XCTAssertEqual(spec.arguments, ["agy", "--output-format", "stream-json", "--model", "gemini-3-pro",
-                                        "--conversation", "conv-1", "-p", "go"])
+        XCTAssertEqual(spec.arguments, ["agy", "acp"])
+        XCTAssertEqual(spec.transport, .antigravity(mode: "default"))
         XCTAssertEqual(spec.environment, [:], "HOME isolation is opt-in until verified")
     }
 
